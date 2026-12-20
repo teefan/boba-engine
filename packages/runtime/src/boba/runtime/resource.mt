@@ -2,9 +2,7 @@
 ## catalog generations, variant resolution with provenance, typed lookup,
 ## strong-reference validation and deterministic simulation snapshots.
 
-import std.crypto as crypto
 import std.fmt as fmt_mod
-import std.str as text_ops
 import std.string as string
 import std.vec as vec
 
@@ -1019,10 +1017,151 @@ public function validate_snapshot_resource_references(
     return Result[bool, errors.RuntimeError].success(value = true)
 
 
+const SHA256_K: array[uint, 64] = array[uint, 64](
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+    0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+    0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+    0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+    0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+    0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+    0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+    0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+    0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+)
+
+
+function rotr32(value: uint, count: uint) -> uint:
+    return (value >> count) | (value << (32u - count))
+
+
+function sha256_hex_text(text_value: str) -> string.String:
+    # Pure SHA-256 avoids native crypto provider global state in runtime-only
+    # consumers (important for embedded/Valgrind-clean Worlds).
+    var h0: uint = 0x6a09e667u
+    var h1: uint = 0xbb67ae85u
+    var h2: uint = 0x3c6ef372u
+    var h3: uint = 0xa54ff53au
+    var h4: uint = 0x510e527fu
+    var h5: uint = 0x9b05688cu
+    var h6: uint = 0x1f83d9abu
+    var h7: uint = 0x5be0cd19u
+    let byte_len = text_value.len
+    let bit_len: ulong = ulong<-byte_len * 8ul
+    let with_pad = byte_len + 1z + 8z
+    var total_len = with_pad
+    let remainder = with_pad % 64z
+    if remainder != 0z:
+        total_len += 64z - remainder
+    var block = zero[array[ubyte, 64]]
+    var w = zero[array[uint, 64]]
+    var block_offset: ptr_uint = 0
+    while block_offset < total_len:
+        var j: ptr_uint = 0
+        while j < 64z:
+            block[j] = ubyte<-0
+            j += 1
+        j = 0
+        while j < 64z:
+            let absolute = block_offset + j
+            if absolute < byte_len:
+                block[j] = text_value.byte_at(absolute)
+            else if absolute == byte_len:
+                block[j] = ubyte<-128
+            if absolute >= total_len - 8z:
+                let bit_index = absolute - (total_len - 8z)
+                let shift: ulong = (7ul - ulong<-bit_index) * 8ul
+                block[j] = ubyte<-((bit_len >> shift) & 255ul)
+            j += 1
+        j = 0
+        while j < 16z:
+            let i0 = block[j * 4z]
+            let i1 = block[j * 4z + 1z]
+            let i2 = block[j * 4z + 2z]
+            let i3 = block[j * 4z + 3z]
+            w[j] = (uint<-i0 << 24) | (uint<-i1 << 16) | (uint<-i2 << 8) | uint<-i3
+            j += 1
+        j = 16z
+        while j < 64z:
+            let w15 = w[j - 15z]
+            let w2 = w[j - 2z]
+            let s0 = rotr32(w15, 7u) ^ rotr32(w15, 18u) ^ (w15 >> 3u)
+            let s1 = rotr32(w2, 17u) ^ rotr32(w2, 19u) ^ (w2 >> 10u)
+            w[j] = w[j - 16z] + s0 + w[j - 7z] + s1
+            j += 1
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var f = h5
+        var g = h6
+        var h = h7
+        j = 0
+        while j < 64z:
+            let s1 = rotr32(e, 6u) ^ rotr32(e, 11u) ^ rotr32(e, 25u)
+            let ch = (e & f) ^ ((e ^ 0xffffffffu) & g)
+            let temp1 = h + s1 + ch + SHA256_K[j] + w[j]
+            let s0 = rotr32(a, 2u) ^ rotr32(a, 13u) ^ rotr32(a, 22u)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let temp2 = s0 + maj
+            h = g
+            g = f
+            f = e
+            e = d + temp1
+            d = c
+            c = b
+            b = a
+            a = temp1 + temp2
+            j += 1
+        h0 += a
+        h1 += b
+        h2 += c
+        h3 += d
+        h4 += e
+        h5 += f
+        h6 += g
+        h7 += h
+        block_offset += 64z
+    var output = string.String.with_capacity(64z)
+    append_word_hex(ref_of(output), h0)
+    append_word_hex(ref_of(output), h1)
+    append_word_hex(ref_of(output), h2)
+    append_word_hex(ref_of(output), h3)
+    append_word_hex(ref_of(output), h4)
+    append_word_hex(ref_of(output), h5)
+    append_word_hex(ref_of(output), h6)
+    append_word_hex(ref_of(output), h7)
+    return output
+
+
+function append_word_hex(output: ref[string.String], word: uint) -> void:
+    var shift: uint = 28u
+    var count: uint = 0u
+    while count < 8u:
+        let nibble = (word >> shift) & 15u
+        let byte_value = ubyte<-nibble
+        if byte_value < ubyte<-10:
+            output.push_byte(ubyte<-48 + byte_value)
+        else:
+            output.push_byte(ubyte<-87 + byte_value)
+        if shift < 4u:
+            shift = 0u
+            break
+        shift -= 4u
+        count += 1u
+
+
 function hash_json_resource(value: json.JsonValue) -> string.String:
     var text_value = json.render_json(value)
     defer: text_value.release()
-    return crypto.sha256_to_str(text_ops.as_byte_span(text_value.as_str()))
+    return sha256_hex_text(text_value.as_str())
 
 
 public function resource_snapshot_to_json(

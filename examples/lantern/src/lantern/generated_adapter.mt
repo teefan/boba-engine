@@ -8,8 +8,8 @@ import boba.runtime.world as world_mod
 import lantern.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "c74c2bea47407f095ab72316261a7e23fed35a585564cccb6619340a6d87eadc"
-public const GENERATED_RUNNER_FINGERPRINT: str = "cb6e3fd7cc06ba85f29c24c099872c0230d4eed14ec7d8d406f59d10d3bec41b"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "3756576bb765d45cce8f425bf73e913d92e9e9c7d1f334e46363f3b3ad98568e"
+public const GENERATED_RUNNER_FINGERPRINT: str = "b2fc9828c19be92a90f339b7b8c846e4de7f2b96200b9c8f693b52fbef1715b4"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "8d8bfa195189fae50cb6c7b3af55c4de98c51fc72ca549b938614cea2d6c9c9e"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/lantern/schema.mt"
 public const GENERATED_ANALYSIS_SHA256: str = "3d2b6367b245f9a1fa25bb76bded3f260b9cc8aaeca5a633db6bf58205bc7f0c"

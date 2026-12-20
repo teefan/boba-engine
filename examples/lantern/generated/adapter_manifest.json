@@ -1,6 +1,6 @@
 {
   "adapter_module": "lantern.generated_adapter",
-  "adapter_sha256": "6e004908abb303c901ed9bc25800c345606c307b26dd296cb7e075c7be33d5bb",
+  "adapter_sha256": "7c2261a187d929fe5c0dae8438008eecc658da613c6cae1318b6de14119f0435",
   "analysis_entry": "src/lantern/schema.mt",
   "analysis_sha256": "3d2b6367b245f9a1fa25bb76bded3f260b9cc8aaeca5a633db6bf58205bc7f0c",
   "compiler_commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
@@ -14,10 +14,10 @@
   "format": "boba.adapter-manifest.v1",
   "generated_adapter": "src/lantern/generated_adapter.mt",
   "generator_version": "1",
-  "implementation_fingerprint": "3756576bb765d45cce8f425bf73e913d92e9e9c7d1f334e46363f3b3ad98568e",
+  "implementation_fingerprint": "8d8bfa195189fae50cb6c7b3af55c4de98c51fc72ca549b938614cea2d6c9c9e",
   "metadata_source": "legacy-mtc-parse",
   "project": "lantern",
-  "runner_fingerprint": "cb6e3fd7cc06ba85f29c24c099872c0230d4eed14ec7d8d406f59d10d3bec41b",
+  "runner_fingerprint": "b2fc9828c19be92a90f339b7b8c846e4de7f2b96200b9c8f693b52fbef1715b4",
   "schema_fingerprint": "c74c2bea47407f095ab72316261a7e23fed35a585564cccb6619340a6d87eadc",
   "schema_module": "lantern.schema",
   "target": "linux-x86_64"
