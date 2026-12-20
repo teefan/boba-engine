@@ -10,6 +10,7 @@ import boba.dev.build_identity as build_identity
 import boba.dev.compiler_reader as compiler_reader
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
+import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
 import boba.runtime.scene as scene_mod
@@ -29,6 +30,7 @@ public struct Project:
     adapter_module: string.String
     metadata_source: string.String
     content_roots: vec.Vec[string.String]
+    playable_scenes: vec.Vec[string.String]
     startup_scene: string.String
     runner_binary: string.String
     generated_adapter: string.String
@@ -56,6 +58,7 @@ public struct LoadedScene:
     rel_path: string.String
     abs_path: string.String
     content_hash: string.String
+    authored: composition.AuthoredScene
     document: scene_mod.SceneSpec
 
 
@@ -71,6 +74,7 @@ extending LoadedScene:
         this.rel_path.release()
         this.abs_path.release()
         this.content_hash.release()
+        this.authored.release()
         this.document.release()
 
 
@@ -111,6 +115,13 @@ extending Project:
             unsafe: read(item).release()
             index += 1
         this.content_roots.release()
+        index = 0
+        while index < this.playable_scenes.len():
+            let item = this.playable_scenes.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.playable_scenes.release()
         this.startup_scene.release()
         this.runner_binary.release()
         this.generated_adapter.release()
@@ -337,10 +348,10 @@ function load_project_internal(
             message = failure.message,
         ))
     defer: config_root.release()
-    let top_keys = array[str, 12](
+    let top_keys = array[str, 13](
         "format", "id", "name", "descriptor", "analysis_entry",
-        "schema_module", "adapter_module", "metadata_source", "content_roots", "startup_scene",
-        "dependencies", "runner",
+        "schema_module", "adapter_module", "metadata_source", "content_roots", "playable_scenes",
+        "startup_scene", "dependencies", "runner",
     )
     match doc_util.check_allowed_keys(ptr_of(config_root), top_keys.as_span(), "boba.project.json"):
         Option.some as issue:
@@ -368,6 +379,7 @@ function load_project_internal(
         adapter_module = try doc_util.req_string(ptr_of(config_root), "adapter_module", "boba.project.json"),
         metadata_source = try doc_util.req_string(ptr_of(config_root), "metadata_source", "boba.project.json"),
         content_roots = try parse_string_array(ptr_of(config_root), "content_roots", true),
+        playable_scenes = try parse_string_array(ptr_of(config_root), "playable_scenes", false),
         startup_scene = try doc_util.req_string(ptr_of(config_root), "startup_scene", "boba.project.json"),
         runner_binary = string.String.create(),
         generated_adapter = string.String.create(),
@@ -719,6 +731,26 @@ public function collect_content_files(project: ref[Project], suffix: str) -> Res
     return Result[vec.Vec[ContentFile], errors.RuntimeError].success(value = result)
 
 
+function context_json_error(failure: json.JsonError, rel_path: str) -> errors.RuntimeError:
+    var owned = failure
+    var result = string.String.create()
+    result.append(rel_path)
+    result.append(": ")
+    result.append(owned.message.as_str())
+    owned.message.release()
+    return errors.RuntimeError(code = owned.code, message = result)
+
+
+function context_scene_error(failure: errors.RuntimeError, rel_path: str) -> errors.RuntimeError:
+    var owned = failure
+    var result = string.String.create()
+    result.append(rel_path)
+    result.append(": ")
+    result.append(owned.message.as_str())
+    owned.message.release()
+    return errors.RuntimeError(code = owned.code, message = result)
+
+
 public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[LoadedScene], errors.RuntimeError]:
     var files = try collect_content_files(ref_of(project), ".scene.json")
     defer: release_content_files(ref_of(files))
@@ -726,13 +758,7 @@ public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[Lo
     var completed = false
     defer:
         if not completed:
-            var index: ptr_uint = 0
-            while index < result.len():
-                let item = result.get(index) else:
-                    break
-                unsafe: read(item).release()
-                index += 1
-            result.release()
+            release_loaded_scenes(ref_of(result))
     var index: ptr_uint = 0
     while index < files.len():
         let file_ptr = files.get(index) else:
@@ -753,36 +779,63 @@ public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[Lo
         var hash_value = io_util.sha256_text(content.as_str())
         var root = json.parse_json(content.as_str()) else as failure:
             hash_value.release()
-            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = errors.RuntimeError(
-                code = failure.code,
-                message = failure.message,
-            ))
+            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = context_json_error(failure, file.rel_path.as_str()))
         defer: root.release()
-        var doc = scene_mod.parse_scene_document(ptr_of(root), ptr_of(project.schema)) else as failure:
+        var authored = composition.parse_scene_document_authored(ptr_of(root), ptr_of(project.schema)) else as failure:
             hash_value.release()
-            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = failure)
+            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = context_scene_error(failure, file.rel_path.as_str()))
         var duplicate = false
         var check: ptr_uint = 0
         while check < result.len():
             let existing = result.get(check) else:
                 break
-            if unsafe: read(existing).id.as_str().equal(doc.id.as_str()):
+            if unsafe: read(existing).id.as_str().equal(authored.id.as_str()):
                 duplicate = true
                 break
             check += 1
         if duplicate:
-            doc.release()
+            authored.release()
             hash_value.release()
-            return doc_util.fail[vec.Vec[LoadedScene]]("BOBA_DUPLICATE_ID", "duplicate scene id")
+            var dup_message = string.String.create()
+            dup_message.append(file.rel_path.as_str())
+            dup_message.append(": duplicate scene id")
+            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = errors.RuntimeError(
+                code = string.String.from_str("BOBA_DUPLICATE_ID"),
+                message = dup_message,
+            ))
         var copied_rel = try sanitize_relative_path(file.rel_path.as_str())
         result.push(LoadedScene(
-            id = string.String.from_str(doc.id.as_str()),
+            id = string.String.from_str(authored.id.as_str()),
             rel_path = copied_rel,
             abs_path = string.String.from_str(file.abs_path.as_str()),
             content_hash = hash_value,
-            document = doc,
+            authored = authored,
+            document = scene_mod.SceneSpec.create(),
         ))
         index += 1
+    var catalog = composition.SceneCatalog.create()
+    defer: catalog.release()
+    var cindex: ptr_uint = 0
+    while cindex < result.len():
+        let cp = result.get(cindex) else:
+            break
+        var added = composition.scene_catalog_add(ref_of(catalog), unsafe: read(cp).authored, ptr_of(project.schema)) else as failure:
+            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = context_scene_error(failure, unsafe: read(cp).rel_path.as_str()))
+        let _ = added
+        cindex += 1
+    var rindex: ptr_uint = 0
+    while rindex < result.len():
+        let rp = result.get(rindex) else:
+            break
+        let loaded = unsafe: read(rp)
+        var resolved = composition.resolve_scene_catalog(ptr_of(catalog), loaded.id.as_str(), ptr_of(project.schema)) else as failure:
+            return Result[vec.Vec[LoadedScene], errors.RuntimeError].failure(error = context_scene_error(failure, loaded.rel_path.as_str()))
+        var flat = resolved.take_scene()
+        unsafe:
+            read(rp).document.release()
+            read(rp).document = flat
+        resolved.release()
+        rindex += 1
     completed = true
     return Result[vec.Vec[LoadedScene], errors.RuntimeError].success(value = result)
 

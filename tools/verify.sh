@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full reproducible verification gate for Boba Engine (M0-M3 + M3.5/M3.6 hardening).
+# Full reproducible verification gate for Boba Engine (M0-M4.1).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
@@ -28,6 +28,7 @@ echo "== check =="
 "$MTC_BIN" check examples/workshop/src -I examples/workshop/src -I packages/runtime/src
 "$MTC_BIN" check tests -I packages/runtime/src -I packages/dev/src
 "$MTC_BIN" check tools/runtime_probe/src -I packages/runtime/src
+"$MTC_BIN" check tools/scene_consumer/src -I packages/runtime/src -I tools/scene_consumer/src
 
 echo "== runtime tests =="
 "$MTC_BIN" test packages/runtime --timeout 120
@@ -70,6 +71,12 @@ python3 tools/m36_stale_generated_test.py
 
 echo "== M4.1 regression tests =="
 python3 tools/m41_runner_failure_identity_test.py
+python3 tools/m41_scene_cases_test.py
+python3 tools/m41_scene_demo.py
+
+echo "== M4.1 compiled consumer example =="
+"$MTC_BIN" build tools/scene_consumer --no-cache -o build/scene-consumer
+./build/scene-consumer
 
 echo "== demonstration and transcript =="
 python3 tools/demo.py --check docs/transcripts/demo.txt

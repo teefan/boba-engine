@@ -1,0 +1,16 @@
+{
+  "base": "scene.target",
+  "format": "boba.scene.v2",
+  "id": "scene.veteran",
+  "instances": [],
+  "nodes": [],
+  "overrides": [
+    {
+      "component": "vitals",
+      "field": "hp.current",
+      "node": "body",
+      "path": [],
+      "value": 35
+    }
+  ]
+}

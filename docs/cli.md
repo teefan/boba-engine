@@ -62,12 +62,13 @@ adapter and manifest paths.
 ## Operations
 
 Discovery (`observe`): `capabilities`, `project.summary`, `schema.describe`,
-`scene.inspect`, `property.inspect`, `graph.resolve`, `report.list`,
-`report.get`.
+`scene.inspect`, `property.inspect`, `scene.impact`,
+`scene.override.apply_preview`, `graph.resolve`, `report.list`, `report.get`.
 
-Authoring: `draft.begin` (edit), `property.set` (edit), `draft.validate`
-(edit), `draft.diff` (edit), `draft.commit` (commit), `draft.discard`
-(edit), `history.undo` (commit).
+Authoring: `draft.begin` (edit), `property.set` (edit),
+`scene.override.revert` (edit), `scene.instance.make_unique` (edit),
+`scene.instance.unpack` (edit), `draft.validate` (edit), `draft.diff` (edit),
+`draft.commit` (commit), `draft.discard` (edit), `history.undo` (commit).
 
 Runtime/evidence (`simulate`): `runtime.legal_actions`, `runtime.seed`,
 `runtime.reset`, `runtime.step`, `runtime.replay`, `runtime.inspect`,
@@ -78,10 +79,19 @@ required capability, lock/mutation flag, idempotency, and reversibility.
 `boba --help` and discovery are generated from the same registry.
 
 Discovery operations (`capabilities`, `project.summary`, `project.check`,
-`schema.describe`, `scene.inspect`, `property.inspect`, `graph.resolve`,
-`report.list`, `report.get`) never execute game runners. Runner execution is
-limited to `simulate` operations through the configured trusted runner binary
-boundary; missing/stale runner or manifest is rejected.
+`schema.describe`, `scene.inspect`, `property.inspect`, `scene.impact`,
+`scene.override.apply_preview`, `graph.resolve`, `report.list`, `report.get`)
+never execute game runners. Runner execution is limited to `simulate`
+operations through the configured trusted runner binary boundary; missing/stale
+runner or manifest is rejected. New query and preview paths therefore work
+with the game runner disabled.
+
+`boba.project.json` may optionally declare `playable_scenes` (array of scene
+IDs). Structural/schema validation and resolution run for every authored scene
+document; game-specific runner invariants run only on configured playable
+roots (all scene documents if omitted). Reusable fragments therefore need not
+contain Lantern's complete gameplay roster. `project.summary` exposes
+`playable_scenes`.
 
 ## Metadata and discovery reporting
 
@@ -106,6 +116,138 @@ implementation}`. Its schema summary includes components
 - `adapter_manifest` `{present, ok, message}` and `runner` `{binary, present}`
 - `scene_count`, `scenario_count`, `documents_valid`
 
+## Scene composition operations (M4.1)
+
+Authored v2 scene documents (`boba.scene.v2`) keep `base`, local `nodes`,
+`instances` (`scene` reference or private `inline` definition) and `overrides`.
+A resolved flat `boba.scene.v1` scene is disposable and is never written over
+authored input. See `docs/scene-composition.md` for the full contract.
+
+### `scene.inspect` (`observe`)
+
+Input: `{scene?, limit?}`; optional request `transaction` selects a draft
+overlay. `limit` bounds returned resolved nodes and provenance entries (default
+1024, clamped to 4096). Output preserves v1 fields (`scene`, `source`,
+`revision`, `content_hash`, `draft_transaction`, `draft_version`) and adds:
+
+- `format`: authored format (`boba.scene.v1` or `boba.scene.v2`)
+- `document`: lossless authored view
+- `resolved`: `{format, id, node_count, truncated, nodes:[{id, address:{path,node}, local_id, flat_id, origin:{document}, name, enabled, parent, components}]}`
+- `provenance`, `provenance_count`, `provenance_truncated`
+- `address_encoding`: reserved flat prefix and encoding rule
+
+v1 documents retain their defaults and flat local IDs.
+
+### `property.inspect` (`observe`)
+
+Input: `{scene, path?, node, component, field}`; `path` defaults to `[]`
+(local scene scope); optional request `transaction`. Output keeps `value` and
+`schema` and adds `path`, `type`, `effective_value`, ordered `provenance`
+layers (`kind`: `default`/`authored`/`override`, `document`, `owner`, `path`,
+`node`, `component`, `field`, `value`, `explicit`, `masked`, `writable`,
+`source:{available:false,detail}`), `masked_assignments`, `winning_layer`,
+`source_document`, `writable`, `writable_scope:{document,path,node,component,field,editable,kind}`, and top-level `source` availability. Legacy
+scene source coordinates are reported unavailable and never fabricated.
+
+### `property.set` (`edit`)
+
+Input: `{scene, path?, node, component, field, value}`; requires
+`transaction`, `expected_revision`, `expected_draft_version`. For v1 scenes
+(`path` must be empty) it edits the explicit local field as before. For v2
+scenes it validates the resolved address and value, then writes/replaces one
+override in the selected draft document, leaving source documents and sibling
+instances untouched. Result keeps `scene,node,component,type,field,before,after,committed` and adds `path` and `kind: "override"` when applicable. Rejections
+(`BOBA_RANGE`, `BOBA_TYPE`, `BOBA_READ_ONLY_FIELD`, `BOBA_MISSING_TARGET`)
+leave the draft value, version and history unchanged.
+
+Example request:
+
+```json
+{
+  "protocol": "boba.v1", "id": "edit-west", "op": "property.set",
+  "transaction": "draft-1", "expected_revision": "r1",
+  "expected_draft_version": 0,
+  "args": {"scene": "scene.arena", "path": ["west", "guard"],
+           "node": "body", "component": "vitals",
+           "field": "hp.current", "value": 60}
+}
+```
+
+### `scene.override.revert` (`edit`)
+
+Input: `{scene, path?, node, component, field}` with the same draft envelope,
+transaction/version and idempotency rules as `property.set`. Removes only the
+explicit override owned by the selected draft document (e.g. east's arena
+override) and reveals the next inherited value without fabricating a local
+value. Attempting to remove an assignment owned by another document/layer
+returns `BOBA_NOT_OWNER`; a missing layer override returns
+`BOBA_OVERRIDE_NOT_FOUND`. Result: `{reverted, scene, path, node, component,
+type, field, before, after, removed_value, draft_version}`.
+
+### `scene.impact` (`observe`)
+
+Input: `{scene, path?, node?, component?, field?, value?, transaction?}`. Finds
+transitive dependent documents (`dependents`). With `value` (requiring
+node/component/field) it previews a hypothetical value in the selected view.
+With `transaction` and no `value`, it compares the draft's authored changes to
+its base snapshot. Output: `{scene, path, node, component, field, dependents,
+changed, masked, changed_count, masked_count, unchanged_count}`. Each change
+entry includes `scene` (root), `path`, `node`, `component`, `type`, `field`,
+`before`, `after`, `source_before`, `source_after`, `masked` and (when masked)
+`masked_by:{owner,path,node,component,field,value}`. No writes or runner calls.
+
+### `scene.override.apply_preview` (`observe`)
+
+Input: `{scene, path?, node, component, field, value, target_document?,
+transaction?}`. Always preview-only: `{preview_only:true, applied:false,
+cross_document, requires, destination:{scene,document_path,path,node,component,field,editable}, proposed_value, affected_fields, masked_instances, dependent_instances, override_to_remove}`. When `target_document` differs from `scene`, it reports the destination document/address, all affected/masked fields, dependent instances and the existing override that would be replaced; `requires` states `M4.3 for cross-document apply`. It never writes and never claims a two-document apply succeeded.
+
+### `scene.instance.make_unique` (`edit`)
+
+Input: `{scene, path}` (non-empty instance path) with draft envelope and
+idempotency. Detaches the selected instance into a private `inline` definition
+inside the owner document with no new file. Snapshots the whole subtree with
+effective values and nested IDs/instance paths, preserves outer ID/parent and
+override scope, and stops inheriting later edits from the former source.
+Result: `{unique:true, scene, path, inline:true, subtree_nodes, draft_version}`.
+Rejected with `BOBA_MULTI_CHANGE_UNSUPPORTED` before mutation when the draft
+already contains another authored edit, with `BOBA_EXPANSION_LIMIT` beyond
+inline depth bounds, or with multi-document diagnostics for paths crossing
+another scene document.
+
+### `scene.instance.unpack` (`edit`)
+
+Input: `{scene, path}` (non-empty instance path) with draft envelope. Replaces
+a referenced instance with ordinary local authored nodes carrying effective
+field values, remaps internal/external parent links and remaps owner overrides
+targeting inside the subtree. Result: `{unpacked:true, scene, path, node_count,
+address_map:[{old_address:{path,node}, old_flat_id, new_address:{path,node},
+new_flat_id}], remapped_overrides, dependent_documents, draft_version}`. If a
+dependent document contains an authored reference/override path that would
+also need rewriting, it rejects with `BOBA_OUTSIDE_REFERENCE` and lists
+`dependent_documents` and `conflicting_documents`; no partial write occurs.
+
+### `draft.validate`, `draft.diff`, `draft.commit`, `history.undo`
+
+`draft.diff` and `draft.validate` return `changes` and `source_changes` (typed
+authored source operation: `kind`, `instance_path`, `node`, `component`,
+`type`, `field`, `before`, `after`) separately from `effective_changes` and
+`effective_change_count` (resolved field consequences across draft scenes).
+`change_count` counts source operations; `changed_document_count` counts
+distinct source documents. `draft.validate` adds `evidence` containing
+`schema_fingerprint`, `runner_fingerprint`, per-document
+`scene/path/base_hash/current_hash`, and playable root `resolved_hash` values.
+
+`draft.commit` preserves the one-change guard for independent edits, validates
+and rechecks all committed scene hashes and the scene file set under the
+writer lock before publication (external dependency changes or added/removed
+scene documents return `BOBA_STALE_DEPENDENCY`; external edits to the owning
+document return `BOBA_CONFLICT`), and stores authored before/after document
+forms in durable history. `history.undo` restores the exact authored document
+(override, revert, make-unique or unpack) and records an inverse revision;
+old v1 `drafts.json` and `state.json` history entries without the new optional
+fields remain readable.
+
 ## Stable error codes
 
 | Family | Codes |
@@ -113,8 +255,9 @@ implementation}`. Its schema summary includes components
 | Request | `BOBA_PROTOCOL`, `BOBA_MALFORMED`, `BOBA_UNKNOWN_OP`, `BOBA_PROJECT_MISMATCH`, `BOBA_CAPABILITY`, `BOBA_QUOTA`, `BOBA_IO`, `BOBA_INTERNAL` |
 | Documents | `BOBA_JSON_SYNTAX`, `BOBA_DUPLICATE_KEY`, `BOBA_FORMAT_VERSION`, `BOBA_DOCUMENT_FIELD`, `BOBA_DOCUMENT_TYPE`, `BOBA_DUPLICATE_ID`, `BOBA_LIMIT`, `BOBA_SCHEMA_FIELD`, `BOBA_SCHEMA_DUPLICATE`, `BOBA_SCHEMA_UNSUPPORTED` |
 | Compiler/metadata | `BOBA_METADATA_SOURCE`, `BOBA_COMPILER_INSPECT_UNAVAILABLE`, `BOBA_COMPILER_PARSE_FAILED`, `BOBA_COMPILER_SCHEMA`, `BOBA_COMPILER_SCHEMA_UNSUPPORTED`, `BOBA_STALE_DESCRIPTOR`, `BOBA_STABLE_ID_CHANGED`, `BOBA_ATTRIBUTE_MISSING`, `BOBA_ATTRIBUTE_ARGUMENT` |
-| Schema/value | `BOBA_UNKNOWN_TYPE`, `BOBA_UNKNOWN_FIELD`, `BOBA_MISSING_FIELD`, `BOBA_TYPE`, `BOBA_RANGE`, `BOBA_ENUM_VALUE`, `BOBA_READ_ONLY_FIELD` |
-| Draft/transactions | `BOBA_UNKNOWN_TRANSACTION`, `BOBA_STALE_REVISION`, `BOBA_STALE_DRAFT`, `BOBA_STALE_SCHEMA`, `BOBA_NOT_OWNER`, `BOBA_CONFLICT`, `BOBA_EMPTY_TRANSACTION`, `BOBA_MULTI_DOCUMENT_UNSUPPORTED`, `BOBA_MULTI_CHANGE_UNSUPPORTED`, `BOBA_STALE_VALUE`, `BOBA_IDEMPOTENCY_CONFLICT`, `BOBA_NOTHING_TO_UNDO`, `BOBA_HISTORY_CORRUPT`, `BOBA_RECOVERY_CONFLICT` |
+| Schema/value | `BOBA_UNKNOWN_TYPE`, `BOBA_UNKNOWN_FIELD`, `BOBA_MISSING_FIELD`, `BOBA_TYPE`, `BOBA_RANGE`, `BOBA_ENUM_VALUE`, `BOBA_READ_ONLY_FIELD`, `BOBA_DUPLICATE_COMPONENT`, `BOBA_MISSING_REQUIREMENT`, `BOBA_COMPONENT_CONFLICT` |
+| Composition | `BOBA_MISSING_REFERENCE`, `BOBA_INHERITANCE_CYCLE`, `BOBA_INSTANCE_CYCLE`, `BOBA_OVERRIDE_CONFLICT`, `BOBA_INVALID_PARENT`, `BOBA_EXPANSION_LIMIT`, `BOBA_RESERVED_ID`, `BOBA_OUTSIDE_REFERENCE` |
+| Draft/transactions | `BOBA_UNKNOWN_TRANSACTION`, `BOBA_STALE_REVISION`, `BOBA_STALE_DRAFT`, `BOBA_STALE_SCHEMA`, `BOBA_STALE_DEPENDENCY`, `BOBA_NOT_OWNER`, `BOBA_CONFLICT`, `BOBA_OVERRIDE_NOT_FOUND`, `BOBA_EMPTY_TRANSACTION`, `BOBA_MULTI_DOCUMENT_UNSUPPORTED`, `BOBA_MULTI_CHANGE_UNSUPPORTED`, `BOBA_STALE_VALUE`, `BOBA_IDEMPOTENCY_CONFLICT`, `BOBA_NOTHING_TO_UNDO`, `BOBA_HISTORY_CORRUPT`, `BOBA_RECOVERY_CONFLICT` |
 | Runner/evidence | `BOBA_RUNNER_MISSING`, `BOBA_RUNNER_MISMATCH`, `BOBA_RUNNER_FAILED`, `BOBA_SCENARIO_ASSERTION`, `BOBA_SNAPSHOT_REPLAY`, `BOBA_INVARIANT` |
 
 A range rejection includes `target`, `actual`, `minimum`, and `maximum`, e.g.

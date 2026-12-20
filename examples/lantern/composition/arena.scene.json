@@ -1,0 +1,69 @@
+{
+  "format": "boba.scene.v2",
+  "id": "scene.arena",
+  "instances": [
+    {
+      "id": "west",
+      "parent": null,
+      "scene": "scene.group"
+    },
+    {
+      "id": "east",
+      "parent": null,
+      "scene": "scene.group"
+    }
+  ],
+  "nodes": [
+    {
+      "components": [
+        {
+          "fields": {
+            "hp.current": 50,
+            "hp.maximum": 100
+          },
+          "id": "vitals",
+          "type": "demo.health"
+        },
+        {
+          "fields": {
+            "encounter.heavy_strike_available": true
+          },
+          "id": "encounter",
+          "type": "demo.encounter"
+        }
+      ],
+      "enabled": true,
+      "id": "hero",
+      "name": "Hero",
+      "parent": null
+    },
+    {
+      "components": [
+        {
+          "fields": {
+            "hp.current": 30,
+            "hp.maximum": 30
+          },
+          "id": "vitals",
+          "type": "demo.health"
+        }
+      ],
+      "enabled": true,
+      "id": "beetle",
+      "name": "Cave Beetle",
+      "parent": null
+    }
+  ],
+  "overrides": [
+    {
+      "component": "vitals",
+      "field": "hp.current",
+      "node": "body",
+      "path": [
+        "east",
+        "guard"
+      ],
+      "value": 45
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "format": "boba.scene.v2",
+  "id": "scene.group",
+  "instances": [
+    {
+      "id": "guard",
+      "parent": "anchor",
+      "scene": "scene.veteran"
+    }
+  ],
+  "nodes": [
+    {
+      "components": [],
+      "enabled": true,
+      "id": "anchor",
+      "name": "Group",
+      "parent": null
+    }
+  ],
+  "overrides": []
+}

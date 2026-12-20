@@ -9,6 +9,7 @@ import std.vec as vec
 
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
+import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
 import boba.runtime.scene as scene_mod
@@ -37,6 +38,9 @@ public struct CommitRecord:
     before_hash: string.String
     after_hash: string.String
     undo_of: string.String
+    edit_kind: string.String
+    before_document: json.JsonValue
+    after_document: json.JsonValue
 
 
 public struct ProjectState:
@@ -52,8 +56,12 @@ public struct DraftDocument:
     path: string.String
     scene_id: string.String
     base_hash: string.String
-    base_doc: scene_mod.SceneSpec
-    current_doc: scene_mod.SceneSpec
+    base_doc: composition.AuthoredScene
+    current_doc: composition.AuthoredScene
+    edit_kind: string.String
+    edit_address: json.JsonValue
+    edit_before: json.JsonValue
+    edit_after: json.JsonValue
 
 
 public struct Draft:
@@ -109,6 +117,9 @@ extending CommitRecord:
         this.before_hash.release()
         this.after_hash.release()
         this.undo_of.release()
+        this.edit_kind.release()
+        this.before_document.release()
+        this.after_document.release()
 
 
 extending ProjectState:
@@ -147,6 +158,10 @@ extending DraftDocument:
         this.base_hash.release()
         this.base_doc.release()
         this.current_doc.release()
+        this.edit_kind.release()
+        this.edit_address.release()
+        this.edit_before.release()
+        this.edit_after.release()
 
 
 extending Draft:
@@ -325,6 +340,9 @@ function state_to_json(state: ProjectState) -> json.JsonValue:
         obj.set_string("before_hash", entry.before_hash.as_str())
         obj.set_string("after_hash", entry.after_hash.as_str())
         obj.set_string("undo_of", entry.undo_of.as_str())
+        obj.set_string("edit_kind", entry.edit_kind.as_str())
+        obj.set("before_document", entry.before_document.clone())
+        obj.set("after_document", entry.after_document.clone())
         history_array.push(obj)
         index += 1
     root.set("history", history_array)
@@ -391,73 +409,104 @@ function parse_state_json(
         while index < unsafe: read(history_field).array_len():
             let item = unsafe: read(history_field).array_get(index) else:
                 break
-            var entry_keys = array[str, 14](
+            var entry_keys = array[str, 17](
                 "revision", "previous", "kind", "path", "scene", "node",
                 "component", "type_id", "field", "before", "after", "before_hash",
-                "after_hash", "undo_of",
+                "after_hash", "undo_of", "edit_kind", "before_document", "after_document",
             )
             match doc_util.check_allowed_keys(item, entry_keys.as_span(), "history entry"):
                 Option.some as issue:
                     return Result[ProjectState, errors.RuntimeError].failure(error = issue.value)
                 Option.none:
                     pass
+            var before_doc_json = json.make_null()
+            let before_doc_field = unsafe: read(item).get("before_document")
+            if before_doc_field != null:
+                if not unsafe: read(before_doc_field).is_null():
+                    before_doc_json.release()
+                    before_doc_json = unsafe: read(before_doc_field).clone()
+            var after_doc_json = json.make_null()
+            let after_doc_field = unsafe: read(item).get("after_document")
+            if after_doc_field != null:
+                if not unsafe: read(after_doc_field).is_null():
+                    after_doc_json.release()
+                    after_doc_json = unsafe: read(after_doc_field).clone()
             var rec = CommitRecord(
                 revision = try doc_util.req_string(item, "revision", "history entry"),
                 previous = try doc_util.req_string(item, "previous", "history entry"),
                 kind = try doc_util.req_string(item, "kind", "history entry"),
                 path = try doc_util.req_string(item, "path", "history entry"),
                 scene = try doc_util.req_string(item, "scene", "history entry"),
-                node = try doc_util.req_string(item, "node", "history entry"),
-                component = try doc_util.req_string(item, "component", "history entry"),
-                type_id = try doc_util.req_string(item, "type_id", "history entry"),
-                field = try doc_util.req_string(item, "field", "history entry"),
+                node = try doc_util.opt_string(item, "node", ""),
+                component = try doc_util.opt_string(item, "component", ""),
+                type_id = try doc_util.opt_string(item, "type_id", ""),
+                field = try doc_util.opt_string(item, "field", ""),
                 before_value = value_mod.field_bool(false),
                 after_value = value_mod.field_bool(false),
                 before_hash = try doc_util.req_string(item, "before_hash", "history entry"),
                 after_hash = try doc_util.req_string(item, "after_hash", "history entry"),
                 undo_of = try doc_util.opt_string(item, "undo_of", ""),
+                edit_kind = try doc_util.opt_string(item, "edit_kind", "property.set"),
+                before_document = before_doc_json,
+                after_document = after_doc_json,
             )
-            let before_ptr = unsafe: read(item).get("before")
-            let after_ptr = unsafe: read(item).get("after")
-            if before_ptr == null or after_ptr == null:
-                rec.release()
-                return doc_util.fail[ProjectState]("BOBA_DOCUMENT_FIELD", "history entry requires before and after values")
-            match unsafe: read(registry).decode_field_value(
-                rec.type_id.as_str(),
-                rec.field.as_str(),
-                before_ptr,
-                false,
-            ):
-                Result.success as decoded:
-                    rec.before_value.release()
-                    rec.before_value = decoded.value
-                Result.failure as failure:
-                    var issue = failure.error
-                    var code = issue.code
-                    var message = issue.message
+            let has_doc_forms = rec.before_document.kind != json.JsonKind.null_ or rec.after_document.kind != json.JsonKind.null_
+            if has_doc_forms:
+                if rec.before_document.kind == json.JsonKind.null_ or rec.after_document.kind == json.JsonKind.null_:
                     rec.release()
-                    return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
-                        code = code,
-                        message = message,
-                    ))
-            match unsafe: read(registry).decode_field_value(
-                rec.type_id.as_str(),
-                rec.field.as_str(),
-                after_ptr,
-                false,
-            ):
-                Result.success as decoded:
-                    rec.after_value.release()
-                    rec.after_value = decoded.value
-                Result.failure as failure:
-                    var issue = failure.error
-                    var code = issue.code
-                    var message = issue.message
+                    return history_corrupt[ProjectState]("history document forms must be complete")
+                var before_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.before_document), registry) else as failure:
+                    var message = failure.message
                     rec.release()
-                    return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
-                        code = code,
-                        message = message,
-                    ))
+                    return history_corrupt[ProjectState](message.as_str())
+                before_doc_parsed.release()
+                var after_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.after_document), registry) else as failure:
+                    var message = failure.message
+                    rec.release()
+                    return history_corrupt[ProjectState](message.as_str())
+                after_doc_parsed.release()
+            else:
+                let before_ptr = unsafe: read(item).get("before")
+                let after_ptr = unsafe: read(item).get("after")
+                if before_ptr == null or after_ptr == null:
+                    rec.release()
+                    return doc_util.fail[ProjectState]("BOBA_DOCUMENT_FIELD", "history entry requires before and after values")
+                match unsafe: read(registry).decode_field_value(
+                    rec.type_id.as_str(),
+                    rec.field.as_str(),
+                    before_ptr,
+                    false,
+                ):
+                    Result.success as decoded:
+                        rec.before_value.release()
+                        rec.before_value = decoded.value
+                    Result.failure as failure:
+                        var issue = failure.error
+                        var code = issue.code
+                        var message = issue.message
+                        rec.release()
+                        return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+                            code = code,
+                            message = message,
+                        ))
+                match unsafe: read(registry).decode_field_value(
+                    rec.type_id.as_str(),
+                    rec.field.as_str(),
+                    after_ptr,
+                    false,
+                ):
+                    Result.success as decoded:
+                        rec.after_value.release()
+                        rec.after_value = decoded.value
+                    Result.failure as failure:
+                        var issue = failure.error
+                        var code = issue.code
+                        var message = issue.message
+                        rec.release()
+                        return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+                            code = code,
+                            message = message,
+                        ))
             state.history.push(rec)
             index += 1
     let current_revision_number = parse_revision_number(state.revision.as_str()) else:
@@ -570,6 +619,13 @@ public function clone_scene_document(
     return scene_mod.parse_scene_document(ptr_of(parsed), registry)
 
 
+public function clone_document_authored(
+    doc: composition.AuthoredScene,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[composition.AuthoredScene, errors.RuntimeError]:
+    return composition.clone_scene_document_authored(doc, registry)
+
+
 function scene_id_of(doc: scene_mod.SceneSpec) -> string.String:
     return string.String.from_str(doc.id.as_str())
 
@@ -579,8 +635,13 @@ function draft_document_to_json(item: DraftDocument) -> json.JsonValue:
     obj.set_string("path", item.path.as_str())
     obj.set_string("scene_id", item.scene_id.as_str())
     obj.set_string("base_hash", item.base_hash.as_str())
-    obj.set("base", scene_mod.scene_to_json(item.base_doc))
-    obj.set("current", scene_mod.scene_to_json(item.current_doc))
+    obj.set("base", composition.scene_document_to_json(item.base_doc))
+    obj.set("current", composition.scene_document_to_json(item.current_doc))
+    if item.edit_kind.len > 0:
+        obj.set_string("edit_kind", item.edit_kind.as_str())
+        obj.set("edit_address", item.edit_address.clone())
+        obj.set("edit_before", item.edit_before.clone())
+        obj.set("edit_after", item.edit_after.clone())
     return obj
 
 
@@ -607,7 +668,10 @@ function parse_draft_document(
     obj: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
 ) -> Result[DraftDocument, errors.RuntimeError]:
-    let keys = array[str, 5]("path", "scene_id", "base_hash", "base", "current")
+    let keys = array[str, 9](
+        "path", "scene_id", "base_hash", "base", "current",
+        "edit_kind", "edit_address", "edit_before", "edit_after",
+    )
     match doc_util.check_allowed_keys(obj, keys.as_span(), "draft document"):
         Option.some as issue:
             return Result[DraftDocument, errors.RuntimeError].failure(error = issue.value)
@@ -626,23 +690,43 @@ function parse_draft_document(
         scene_id.release()
         base_hash.release()
         return doc_util.fail[DraftDocument]("BOBA_DOCUMENT_FIELD", "draft document requires current scene")
-    var base_doc = scene_mod.parse_scene_document(base_ptr, registry) else as failure:
+    var base_doc = composition.parse_scene_document_authored(base_ptr, registry) else as failure:
         path.release()
         scene_id.release()
         base_hash.release()
         return Result[DraftDocument, errors.RuntimeError].failure(error = failure)
-    var current_doc = scene_mod.parse_scene_document(current_ptr, registry) else as failure:
+    var current_doc = composition.parse_scene_document_authored(current_ptr, registry) else as failure:
         path.release()
         scene_id.release()
         base_hash.release()
         base_doc.release()
         return Result[DraftDocument, errors.RuntimeError].failure(error = failure)
+    var edit_kind = try doc_util.opt_string(obj, "edit_kind", "")
+    var edit_address = json.make_null()
+    var edit_before = json.make_null()
+    var edit_after = json.make_null()
+    let address_field = unsafe: read(obj).get("edit_address")
+    if address_field != null:
+        edit_address.release()
+        edit_address = unsafe: read(address_field).clone()
+    let before_field = unsafe: read(obj).get("edit_before")
+    if before_field != null:
+        edit_before.release()
+        edit_before = unsafe: read(before_field).clone()
+    let after_field = unsafe: read(obj).get("edit_after")
+    if after_field != null:
+        edit_after.release()
+        edit_after = unsafe: read(after_field).clone()
     return Result[DraftDocument, errors.RuntimeError].success(value = DraftDocument(
         path = path,
         scene_id = scene_id,
         base_hash = base_hash,
         base_doc = base_doc,
         current_doc = current_doc,
+        edit_kind = edit_kind,
+        edit_address = edit_address,
+        edit_before = edit_before,
+        edit_after = edit_after,
     ))
 
 

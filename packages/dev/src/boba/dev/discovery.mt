@@ -10,8 +10,10 @@ import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
 import boba.dev.runner_client as runner_client
 import boba.dev.scenario as scenario_mod
+import boba.dev.scene_edits as scene_edits
 import boba.dev.state as state_mod
 import boba.dev.target as target_mod
+import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
 import boba.runtime.scene as scene_mod
@@ -211,6 +213,7 @@ public function handle_project_summary(
     formats.push_string("boba.project.v1")
     formats.push_string("boba.descriptor.v1")
     formats.push_string("boba.scene.v1")
+    formats.push_string("boba.scene.v2")
     formats.push_string("boba.scenario.v1")
     formats.push_string("boba.snapshot.v1")
     result.set("formats", formats)
@@ -222,6 +225,14 @@ public function handle_project_summary(
         roots.push_string(unsafe: read(item).as_str())
         rindex += 1
     result.set("content_roots", roots)
+    var playable = json.make_array()
+    var pindex: ptr_uint = 0
+    while pindex < project.playable_scenes.len():
+        let item = project.playable_scenes.get(pindex) else:
+            break
+        playable.push_string(unsafe: read(item).as_str())
+        pindex += 1
+    result.set("playable_scenes", playable)
     var deps = json.make_array()
     var dindex: ptr_uint = 0
     while dindex < project.dependencies.len():
@@ -464,6 +475,25 @@ public function handle_scene_inspect(
                 return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
                     meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
                 ))
+    var limit: ptr_uint = 1024z
+    let limit_field = unsafe: read(args).get("limit")
+    if limit_field != null:
+        match unsafe: read(limit_field).as_int():
+            Option.some as parsed:
+                if parsed.value < 1:
+                    let diag = protocol.diag_basic("BOBA_DOCUMENT_FIELD", "limit must be positive")
+                    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                        meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+                    ))
+                if parsed.value > 4096:
+                    limit = 4096z
+                else:
+                    limit = ptr_uint<-parsed.value
+            Option.none:
+                let diag = protocol.diag_basic("BOBA_DOCUMENT_TYPE", "limit must be an integer")
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+                ))
     var target = target_mod.load_target_scene(
         ref_of(project),
         scene_id.as_str(),
@@ -477,13 +507,33 @@ public function handle_scene_inspect(
     result.set_string("source", target.rel_path.as_str())
     result.set_string("revision", target.revision.as_str())
     result.set_string("content_hash", target.canonical_hash.as_str())
+    result.set_string("format", target.authored.format.as_str())
     if target.is_draft:
         result.set_string("draft_transaction", target.draft_transaction.as_str())
         result.set_int("draft_version", target.draft_version)
     else:
         result.set_null("draft_transaction")
         result.set_null("draft_version")
-    result.set("document", scene_mod.scene_to_json(target.document))
+    result.set("document", composition.scene_document_to_json(target.authored))
+    let resolved_view = composition.resolved_scene_view_to_json(target.resolved, limit)
+    result.set("resolved", resolved_view)
+    var provenance_arr = json.make_array()
+    var pindex: ptr_uint = 0
+    while pindex < target.resolved.provenance.len():
+        if pindex >= limit:
+            break
+        let pp = target.resolved.provenance.get(pindex) else:
+            break
+        provenance_arr.push(composition.field_provenance_to_json(unsafe: read(pp)))
+        pindex += 1
+    result.set("provenance", provenance_arr)
+    result.set_int("provenance_count", long<-target.resolved.provenance.len())
+    result.set_bool("provenance_truncated", target.resolved.provenance.len() > limit)
+    var encoding = json.make_object()
+    encoding.set_string("reserved_prefix", composition.RESERVED_FLAT_PREFIX)
+    encoding.set_string("root_nodes", "flat local ids preserved")
+    encoding.set_string("instance_nodes", "reserved prefix plus injective length-prefixed path and local id")
+    result.set("address_encoding", encoding)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(),
         target.revision.as_str(),
@@ -513,65 +563,114 @@ public function handle_property_inspect(
     defer: component_id.release()
     var field_id = try doc_util.req_string(args, "field", "property.inspect args")
     defer: field_id.release()
+    var path = try scene_edits.parse_optional_path(args, "path")
+    defer: composition.release_path_vec(ref_of(path))
     var target = target_mod.load_target_scene(
         ref_of(project), scene_id.as_str(), meta.transaction.as_str(), meta.has_transaction,
     ) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: target.release()
     var path_target = array[str, 4](scene_id.as_str(), node_id.as_str(), component_id.as_str(), field_id.as_str())
-    let node_index = target.document.find_node_index(node_id.as_str()) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "scene node not found", path_target.as_span())
+    let meta_opt = target.resolved.find_meta_index_vec(path, node_id.as_str())
+    let meta_index = meta_opt else:
+        var diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "scene node not found for address", path_target.as_span())
+        if path.len() > 0:
+            diag.set("path", scene_edits.path_to_json(path))
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
             protocol.diagnostics_one(diag), 1,
         ))
-    let node_ptr = target.document.nodes.get(node_index) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "scene node missing", path_target.as_span())
+    let mp = target.resolved.nodes_meta.get(meta_index) else:
+        return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "resolved node metadata missing")
+    let flat_id = unsafe: read(mp).flat_id.as_str()
+    let node_index = target.resolved.scene.find_node_index(flat_id) else:
+        var diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "resolved scene node missing", path_target.as_span())
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
             protocol.diagnostics_one(diag), 1,
         ))
+    let node_ptr = target.resolved.scene.nodes.get(node_index) else:
+        return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "resolved node missing")
     let node = unsafe: read(node_ptr)
-    let comp_index = scene_mod.scene_node_component_index(node, component_id.as_str()) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "component not found on node", path_target.as_span())
+    let comp_index_opt = scene_mod.scene_node_component_index(node, component_id.as_str())
+    let comp_index = comp_index_opt else:
+        var diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "component not found on node", path_target.as_span())
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
             protocol.diagnostics_one(diag), 1,
         ))
     let comp_ptr = node.components.get(comp_index) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "component missing", path_target.as_span())
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
-            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
-            protocol.diagnostics_one(diag), 1,
-        ))
+        return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "component missing")
     let comp = unsafe: read(comp_ptr)
-    let field_index = scene_mod.scene_field_index(comp, field_id.as_str()) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "field not found on component", path_target.as_span())
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
-            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
-            protocol.diagnostics_one(diag), 1,
-        ))
-    let field_ptr = comp.fields.get(field_index) else:
-        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "field missing", path_target.as_span())
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
-            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
-            protocol.diagnostics_one(diag), 1,
-        ))
     let field_def_ptr = project.schema.find_field(comp.type_id.as_str(), field_id.as_str()) else:
-        let diag = protocol.diag_with_target("BOBA_UNKNOWN_FIELD", "unknown component field", path_target.as_span())
+        var diag = protocol.diag_with_target("BOBA_UNKNOWN_FIELD", "unknown component field", path_target.as_span())
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
             protocol.diagnostics_one(diag), 1,
         ))
-    let value = unsafe: read(field_ptr)
+    let prov_opt = target.resolved.find_provenance_vec(path, node_id.as_str(), component_id.as_str(), field_id.as_str())
+    let prov_ptr = prov_opt else:
+        var diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "field not found on component", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let record = unsafe: read(prov_ptr)
+    let field_def = unsafe: read(field_def_ptr)
     var result = json.make_object()
     result.set_string("scene", scene_id.as_str())
+    result.set("path", scene_edits.path_to_json(path))
     result.set_string("node", node_id.as_str())
     result.set_string("component", component_id.as_str())
     result.set_string("type", comp.type_id.as_str())
     result.set_string("field", field_id.as_str())
-    result.set("value", state_mod.field_value_to_json(value.value))
-    result.set("schema", field_to_json(unsafe: read(field_def_ptr)))
+    result.set("value", composition.field_value_to_json(record.effective_value))
+    result.set("effective_value", composition.field_value_to_json(record.effective_value))
+    result.set("schema", field_to_json(field_def))
+    var layers = json.make_array()
+    var masked = json.make_array()
+    var winning_index: long = -1
+    var index: ptr_uint = 0
+    while index < record.layers.len():
+        let lp = record.layers.get(index) else:
+            break
+        let layer = unsafe: read(lp)
+        let layer_json = composition.provenance_layer_to_json(layer)
+        layers.push(layer_json.clone())
+        if layer.masked:
+            masked.push(layer_json)
+        else:
+            winning_index = long<-index
+        index += 1
+    result.set("provenance", layers)
+    result.set("masked_assignments", masked)
+    if winning_index >= 0:
+        let wp = record.layers.get(ptr_uint<-winning_index) else:
+            result.set_null("winning_layer")
+        let winning = unsafe: read(wp)
+        result.set("winning_layer", composition.provenance_layer_to_json(winning))
+        result.set_string("source_document", winning.owner_document.as_str())
+        result.set_bool("writable", winning.writable)
+    else:
+        result.set_null("winning_layer")
+        result.set_string("source_document", "")
+        result.set_bool("writable", false)
+    var write_scope = json.make_object()
+    write_scope.set_string("document", scene_id.as_str())
+    write_scope.set("path", scene_edits.path_to_json(path))
+    write_scope.set_string("node", node_id.as_str())
+    write_scope.set_string("component", component_id.as_str())
+    write_scope.set_string("field", field_id.as_str())
+    write_scope.set_bool("editable", field_def.editable)
+    if target.authored.format.as_str().equal(composition.SCENE_FORMAT_V2):
+        write_scope.set_string("kind", "override")
+    else:
+        write_scope.set_string("kind", "local-field")
+    result.set("writable_scope", write_scope)
+    var source_obj = json.make_object()
+    source_obj.set_bool("available", false)
+    source_obj.set_string("detail", composition.SOURCE_UNAVAILABLE_DETAIL)
+    result.set("source", source_obj)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version, result,
     ))
@@ -604,10 +703,10 @@ public function handle_graph_resolve(
     ) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: target.release()
-    let node_index = target.document.find_node_index(target_id.as_str())
+    let node_index = target.resolved.scene.find_node_index(target_id.as_str())
     match node_index:
         Option.some as node_index_payload:
-            let node_ptr = target.document.nodes.get(node_index_payload.value) else:
+            let node_ptr = target.resolved.scene.nodes.get(node_index_payload.value) else:
                 return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "node missing")
             let node = unsafe: read(node_ptr)
             var result = json.make_object()
@@ -620,8 +719,8 @@ public function handle_graph_resolve(
                 result.set_null("parent")
             var children = json.make_array()
             var nindex: ptr_uint = 0
-            while nindex < target.document.nodes.len():
-                let other_ptr = target.document.nodes.get(nindex) else:
+            while nindex < target.resolved.scene.nodes.len():
+                let other_ptr = target.resolved.scene.nodes.get(nindex) else:
                     break
                 let other = unsafe: read(other_ptr)
                 if other.has_parent and other.parent_id.as_str().equal(node.id.as_str()):
@@ -655,8 +754,8 @@ public function handle_graph_resolve(
             pass
     # Fall back to component instance id.
     var nindex: ptr_uint = 0
-    while nindex < target.document.nodes.len():
-        let node_ptr = target.document.nodes.get(nindex) else:
+    while nindex < target.resolved.scene.nodes.len():
+        let node_ptr = target.resolved.scene.nodes.get(nindex) else:
             break
         let node = unsafe: read(node_ptr)
         var cindex: ptr_uint = 0

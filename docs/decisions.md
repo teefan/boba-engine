@@ -210,3 +210,56 @@
 - **Toolchain layout compatibility.** `scripts/check-toolchain.sh` resolves
   `std/` in both installed and vendored bootstrap layouts and verifies actual
   resolution with a minimal compile-and-run standard-library probe.
+
+
+## M4.1 scene composition decisions
+
+- **Authored vs resolved separation.** v2 authored documents keep base links,
+  instances (scene references or private inline definitions) and overrides in
+  `packages/runtime/src/boba/runtime/composition.mt`. Resolution produces a
+  disposable flat v1 `SceneSpec` plus node metadata and ordered provenance;
+  resolved output is never written over authored sources. v1 documents and
+  persisted v1 drafts/history remain readable.
+- **Deterministic in-memory resolution.** Catalogs are supplied by callers; the
+  resolver borrows them only during resolution. Base resolves first, instances
+  expand recursively with all roots attached to the containing parent (or left
+  as roots), overrides apply after dependencies, and the active stack detects
+  inheritance/instance/mixed cycles. Budgets bound depth, expanded nodes,
+  component/override work and instance/inline expansions before allocation.
+  Duplicate IDs/ambiguous shadowing, cross-instance parenting and dangling
+  references fail explicitly.
+- **Structured identity and address boundary.** Internal addresses are
+  `(instance path, local node id)`. Root nodes preserve flat local IDs; instance
+  nodes use reserved prefix `@boba:` plus injective length-prefixed path/local
+  segments. Authored IDs starting with the reserved prefix are rejected
+  (`BOBA_RESERVED_ID`); unpack collisions are rejected explicitly.
+- **Provenance and writable ownership.** Each resolved field records ordered
+  default/authored/override layers with owner document, relative path, value,
+  masked flag and writability. Overrides are owned by the document layer that
+  authored them; property.set writes/replaces one override in the selected
+  draft document, and scene.override.revert removes only that layer (rejecting
+  `BOBA_NOT_OWNER` for other owners). Legacy scene source coordinates are
+  explicitly reported unavailable rather than fabricated.
+- **Draft overlay, evidence and compatibility.** Selected drafts overlay their
+  authored documents on the committed catalog before resolution, so editing a
+  base changes untouched draft dependents while committed readers stay
+  isolated. Draft documents store authored base/current forms plus edit
+  metadata; history stores versioned before/after authored documents for
+  exact undo of overrides, reverts and structural edits. Commit validation
+  records document/base hashes, resolved playable-root hashes, schema and runner
+  fingerprints, and rechecks all scene hashes and the scene file set under the
+  writer lock before publication (`BOBA_STALE_DEPENDENCY`/`BOBA_CONFLICT`).
+- **One-change guard for source operations.** Independent authored edits still
+  reject at commit with `BOBA_MULTI_CHANGE_UNSUPPORTED`. Structural edits are
+  typed source operations with inverses (`scene.instance.make_unique`,
+  `scene.instance.unpack`) and reject mixed drafts before mutation.
+  Make-unique snapshots the subtree into private inline content (no new file,
+  preserved IDs/paths, schema recursion bounds and mutually exclusive
+  scene/inline). Unpack materializes effective local nodes, returns an address
+  map, remaps owner overrides/parents and rejects outside authored references
+  with all dependent documents reported.
+- **Discovery remains runner-free.** `scene.inspect`, `property.inspect`,
+  `scene.impact` and `scene.override.apply_preview` operate on authored/resolved
+  data without executing game code; `playable_scenes` separates structural
+  validation of reusable fragments from game-specific runner invariants.
+  Cross-document apply stays preview-only (`applied:false`) until M4.3.

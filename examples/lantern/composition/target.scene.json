@@ -1,0 +1,22 @@
+{
+  "format": "boba.scene.v1",
+  "id": "scene.target",
+  "nodes": [
+    {
+      "components": [
+        {
+          "fields": {
+            "hp.current": 20,
+            "hp.maximum": 100
+          },
+          "id": "vitals",
+          "type": "demo.health"
+        }
+      ],
+      "enabled": true,
+      "id": "body",
+      "name": "Target",
+      "parent": null
+    }
+  ]
+}

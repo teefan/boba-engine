@@ -5,6 +5,7 @@ import std.fmt as fmt_mod
 import std.string as string
 
 import boba.dev.authoring as authoring
+import boba.dev.composition_ops as composition_ops
 import boba.dev.discovery as discovery
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
@@ -334,6 +335,17 @@ public function dispatch_request(
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), authoring.handle_draft_commit(ref_of(project), ref_of(meta)))
     else if op_def.id == "draft.discard":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), authoring.handle_draft_discard(ref_of(project), ref_of(meta)))
+    else if op_def.id == "scene.override.revert":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_override_revert(ref_of(project), ref_of(meta)))
+    else if op_def.id == "scene.impact":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_impact(ref_of(project), ref_of(meta)))
+    else if op_def.id == "scene.override.apply_preview":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_override_apply_preview(ref_of(project), ref_of(meta)))
+    else if op_def.id == "scene.instance.unpack":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_instance_unpack(ref_of(project), ref_of(meta)))
+    else if op_def.id == "scene.instance.make_unique":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_instance_make_unique(ref_of(project), ref_of(meta)))
+
     else if op_def.id == "history.undo":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), authoring.handle_history_undo(ref_of(project), ref_of(meta)))
     else if op_def.id == "runtime.legal_actions":

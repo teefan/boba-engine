@@ -13,6 +13,7 @@ import boba.dev.runner_client as runner_client
 import boba.dev.scenario as scenario_mod
 import boba.dev.state as state_mod
 import boba.dev.target as target_mod
+import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
 import boba.runtime.scene as scene_mod
@@ -76,7 +77,7 @@ function load_runtime_source(
         st_revision.release()
         return Result[RuntimeSource, errors.RuntimeError].failure(error = err)
     defer: target.release()
-    var scene_json = scene_mod.scene_to_json(target.document)
+    var scene_json = scene_mod.scene_to_json(target.resolved.scene)
     var rev = string.String.from_str(target.revision.as_str())
     st_revision.release()
     return Result[RuntimeSource, errors.RuntimeError].success(value = RuntimeSource(
@@ -390,7 +391,7 @@ public function handle_scenario_run(
     var evaluated = scenario_mod.evaluate_scenario(
         ref_of(project),
         ref_of(loaded_scenario.spec),
-        ptr_of(target.document),
+        ptr_of(target.resolved.scene),
         target.canonical_hash.as_str(),
         target.revision.as_str(),
         draft_transaction,
@@ -479,21 +480,21 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
     let draft = unsafe: read(draft_ptr)
     if draft.version != report_draft_version:
         return true
-    var doc_index: ptr_uint = 0
-    while doc_index < draft.documents.len():
-        let ddoc_ptr = draft.documents.get(doc_index) else:
-            break
-        let ddoc = unsafe: read(ddoc_ptr)
-        if ddoc.scene_id.as_str().equal(scene):
-            var hash_value = target_mod.scene_canonical_hash(ddoc.current_doc)
-            defer: hash_value.release()
-            var computed = scenario_mod.compute_target_fingerprint(
-                ref_of(project), hash_value.as_str(), draft_transaction, report_draft_version, scenario_hash,
-            )
-            defer: computed.release()
-            return not computed.as_str().equal(target_fp)
-        doc_index += 1
-    return true
+    var catalog = target_mod.build_draft_catalog(ref_of(project), draft) else as failure:
+        failure.release()
+        return true
+    defer: catalog.release()
+    var resolved_scene = composition.resolve_scene_catalog(ptr_of(catalog), scene, ptr_of(project.schema)) else as failure:
+        failure.release()
+        return true
+    defer: resolved_scene.release()
+    var hash_value = target_mod.scene_canonical_hash(resolved_scene.scene)
+    defer: hash_value.release()
+    var computed = scenario_mod.compute_target_fingerprint(
+        ref_of(project), hash_value.as_str(), draft_transaction, report_draft_version, scenario_hash,
+    )
+    defer: computed.release()
+    return not computed.as_str().equal(target_fp)
 
 
 public function handle_report_get(

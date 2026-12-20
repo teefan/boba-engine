@@ -47,8 +47,8 @@ public struct ResponseOutcome:
     exit_code: int
 
 
-public const OPERATION_COUNT: ptr_uint = 23z
-public const OPERATIONS: array[OperationDef, 23] = array[OperationDef, 23](
+public const OPERATION_COUNT: ptr_uint = 28z
+public const OPERATIONS: array[OperationDef, 28] = array[OperationDef, 28](
     OperationDef(
         id = "capabilities", family = "discovery", summary = "List protocol and operation capabilities",
         capability = "observe", input_schema = "{}", output_schema = "{operations,protocols}",
@@ -93,6 +93,31 @@ public const OPERATIONS: array[OperationDef, 23] = array[OperationDef, 23](
         id = "property.set", family = "authoring", summary = "Set one editable property in a draft",
         capability = "edit", input_schema = "{scene,node,component,field,value}", output_schema = "{before,after,committed}",
         scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.override.revert", family = "authoring", summary = "Remove one explicit override assignment from its owner layer",
+        capability = "edit", input_schema = "{scene,path?,node,component,field}", output_schema = "{reverted,removed,before,after}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.instance.make_unique", family = "authoring", summary = "Detach one instance into a private inline definition",
+        capability = "edit", input_schema = "{scene,path}", output_schema = "{unique,scene,path,draft_version}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.instance.unpack", family = "authoring", summary = "Replace one referenced instance with local authored nodes",
+        capability = "edit", input_schema = "{scene,path}", output_schema = "{unpacked,address_map,draft_version}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.impact", family = "discovery", summary = "Preview transitive dependents, changed and masked instances",
+        capability = "observe", input_schema = "{scene,path?,node?,component?,field?,value?,transaction?}", output_schema = "{dependents,changed,masked}",
+        scope = "scene", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "scene.override.apply_preview", family = "discovery", summary = "Preview destination, affected fields and removed overrides without writing",
+        capability = "observe", input_schema = "{scene,path?,node,component,field,value,target_document?,transaction?}", output_schema = "{preview_only,applied,destination,affected_fields}",
+        scope = "scene", needs_lock = false, idempotent = false, reversible = false,
     ),
     OperationDef(
         id = "draft.validate", family = "authoring", summary = "Validate draft documents and custom invariants",

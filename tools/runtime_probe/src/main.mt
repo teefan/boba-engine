@@ -8,6 +8,7 @@ import std.string as string
 import std.time as time_mod
 import std.vec as vec
 
+import boba.runtime.composition as composition
 import boba.runtime.json as json
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
@@ -23,6 +24,37 @@ const PROBE_DESC: str = (
     "{\"id\":\"demo.label\",\"name\":\"Label\",\"fields\":["
     "{\"id\":\"label.text\",\"name\":\"text\",\"kind\":\"text\",\"default\":\"\"}]}"
     "]}"
+)
+
+const COMP_TARGET: str = (
+    "{\"format\":\"boba.scene.v1\",\"id\":\"scene.target\",\"nodes\":["
+    "{\"id\":\"body\",\"parent\":null,\"name\":\"Target\",\"enabled\":true,\"components\":["
+    "{\"id\":\"vitals\",\"type\":\"demo.health\",\"fields\":{\"hp.current\":20,\"hp.maximum\":100}}]}]}"
+)
+
+const COMP_VETERAN: str = (
+    "{\"format\":\"boba.scene.v2\",\"id\":\"scene.veteran\",\"base\":\"scene.target\","
+    "\"nodes\":[],\"instances\":[],\"overrides\":["
+    "{\"path\":[],\"node\":\"body\",\"component\":\"vitals\",\"field\":\"hp.current\",\"value\":35}]}"
+)
+
+const COMP_GROUP: str = (
+    "{\"format\":\"boba.scene.v2\",\"id\":\"scene.group\",\"nodes\":["
+    "{\"id\":\"anchor\",\"parent\":null,\"name\":\"Group\",\"enabled\":true,\"components\":[]}],"
+    "\"instances\":[{\"id\":\"guard\",\"scene\":\"scene.veteran\",\"parent\":\"anchor\"}],"
+    "\"overrides\":[]}"
+)
+
+const COMP_ARENA: str = (
+    "{\"format\":\"boba.scene.v2\",\"id\":\"scene.arena\",\"nodes\":[],"
+    "\"instances\":[{\"id\":\"west\",\"scene\":\"scene.group\",\"parent\":null},"
+    "{\"id\":\"east\",\"scene\":\"scene.group\",\"parent\":null}],"
+    "\"overrides\":[{\"path\":[\"east\",\"guard\"],\"node\":\"body\",\"component\":\"vitals\",\"field\":\"hp.current\",\"value\":45}]}"
+)
+
+const COMP_CYCLE: str = (
+    "{\"format\":\"boba.scene.v2\",\"id\":\"scene.cycle\",\"base\":\"scene.cycle\","
+    "\"nodes\":[],\"instances\":[],\"overrides\":[]}"
 )
 
 const PROBE_SCENE: str = (
@@ -94,6 +126,149 @@ function read_rss_kb() -> long:
         Result.failure as failure:
             failure.error.release()
             return 0
+
+
+function add_probe_doc(
+    catalog: ref[composition.SceneCatalog],
+    text_value: str,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> void:
+    var root = json.parse_json(text_value) else as error:
+        fatal(c"probe composition scene parse failed")
+    defer: root.release()
+    var doc = composition.parse_scene_document_authored(ptr_of(root), registry) else as failure:
+        fatal(c"probe composition scene invalid")
+        failure.release()
+        return
+    let added = composition.scene_catalog_add(catalog, doc, registry)
+    doc.release()
+    match added:
+        Result.success:
+            pass
+        Result.failure as failure:
+            fatal(c"probe composition catalog add failed")
+            failure.error.release()
+
+
+function composition_cycle(registry: ptr[schema_mod.SchemaRegistry], cycle: ptr_uint) -> long:
+    var catalog = composition.SceneCatalog.create()
+    add_probe_doc(ref_of(catalog), COMP_TARGET, registry)
+    add_probe_doc(ref_of(catalog), COMP_VETERAN, registry)
+    add_probe_doc(ref_of(catalog), COMP_GROUP, registry)
+    add_probe_doc(ref_of(catalog), COMP_ARENA, registry)
+    add_probe_doc(ref_of(catalog), COMP_CYCLE, registry)
+    var checksum: long = 0
+    var resolved = composition.resolve_scene_catalog(ptr_of(catalog), "scene.arena", registry) else as failure:
+        fatal(c"probe composition resolve failed")
+        failure.release()
+        catalog.release()
+        return 0
+    var w = world_mod.World.create(registry)
+    match resolved.instantiate_into(ref_of(w)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+    let west_path = array[str, 2]("west", "guard")
+    let east_path = array[str, 2]("east", "guard")
+    match resolved.find_world_node(ref_of(w), west_path.as_span(), "body"):
+        Option.some as handle:
+            match w.get_int_field(handle.value, "demo.health", "hp.current"):
+                Option.some as value:
+                    checksum += value.value
+                Option.none:
+                    checksum -= 1
+        Option.none:
+            checksum -= 100
+    match resolved.find_world_node(ref_of(w), east_path.as_span(), "body"):
+        Option.some as handle:
+            match w.get_int_field(handle.value, "demo.health", "hp.current"):
+                Option.some as value:
+                    checksum += value.value
+                Option.none:
+                    checksum -= 1
+        Option.none:
+            checksum -= 100
+    let failed_opt = composition.resolve_scene_catalog(
+        ptr_of(catalog), "scene.cycle", registry,
+    )
+    match failed_opt:
+        Result.success as payload:
+            payload.value.release()
+            checksum -= 1000
+        Result.failure as failure:
+            checksum += long<-failure.error.code.len
+            failure.error.release()
+    let _ = cycle
+    w.release()
+    resolved.release()
+    catalog.release()
+    return checksum
+
+
+function run_composition_bench() -> void:
+    var registry = load_registry()
+    defer: registry.release()
+    var catalog = composition.SceneCatalog.create()
+    defer: catalog.release()
+    add_probe_doc(ref_of(catalog), COMP_TARGET, ptr_of(registry))
+    add_probe_doc(ref_of(catalog), COMP_VETERAN, ptr_of(registry))
+    add_probe_doc(ref_of(catalog), COMP_GROUP, ptr_of(registry))
+    let instance_count: ptr_uint = 64z
+    var root_text = string.String.create()
+    defer: root_text.release()
+    root_text.append("{\"format\":\"boba.scene.v2\",\"id\":\"scene.repeated\",\"nodes\":[")
+    root_text.append("{\"id\":\"stage\",\"parent\":null,\"name\":\"Stage\",\"enabled\":true,\"components\":[]}],")
+    root_text.append("\"instances\":[")
+    var index: ptr_uint = 0
+    while index < instance_count:
+        if index > 0:
+            root_text.append(",")
+        root_text.append("{\"id\":\"i")
+        fmt.append_ptr_uint(ref_of(root_text), index)
+        root_text.append("\",\"scene\":\"scene.group\",\"parent\":\"stage\"}")
+        index += 1
+    root_text.append("],\"overrides\":[]}")
+    add_probe_doc(ref_of(catalog), root_text.as_str(), ptr_of(registry))
+    var resolve_start = monotonic_ns()
+    var resolved = composition.resolve_scene_catalog(ptr_of(catalog), "scene.repeated", ptr_of(registry)) else as failure:
+        fatal(c"probe composition bench resolve failed")
+        failure.release()
+        return
+    let resolve_ns = monotonic_ns() - resolve_start
+    var w = world_mod.World.create(ptr_of(registry))
+    var instantiate_start = monotonic_ns()
+    match resolved.instantiate_into(ref_of(w)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+    let instantiate_ns = monotonic_ns() - instantiate_start
+    let node_count = resolved.scene.nodes.len()
+    var component_count: ptr_uint = 0
+    var index2: ptr_uint = 0
+    while index2 < resolved.scene.nodes.len():
+        let np = resolved.scene.nodes.get(index2) else:
+            break
+        component_count += unsafe: read(np).components.len()
+        index2 += 1
+    var output = string.String.create()
+    defer: output.release()
+    output.append("composition_bench instances=")
+    fmt.append_ptr_uint(ref_of(output), instance_count)
+    output.append(" resolved_nodes=")
+    fmt.append_ptr_uint(ref_of(output), node_count)
+    output.append(" components=")
+    fmt.append_ptr_uint(ref_of(output), component_count)
+    output.append(" resolve_ms=")
+    format_ms(ref_of(output), resolve_ns)
+    output.append(" instantiate_ms=")
+    format_ms(ref_of(output), instantiate_ns)
+    output.append(" rss_kb=")
+    fmt.append_long(ref_of(output), read_rss_kb())
+    io.print_line(output.as_str())
+    w.release()
+    resolved.release()
 
 
 function load_registry() -> schema_mod.SchemaRegistry:
@@ -312,6 +487,7 @@ function stress_cycle(registry: ptr[schema_mod.SchemaRegistry], scene_doc: ptr[s
     var restored = world_mod.restore_world_from_snapshot(decoded, registry) else as failure:
         fatal(c"stress restore failed")
     checksum += restored.node_count()
+    checksum += composition_cycle(registry, cycle)
     restored.release()
     decoded.release()
     parsed.release()
@@ -360,6 +536,9 @@ function main(args: span[str]) -> int:
         Option.some as mode:
             if mode.value.equal("bench"):
                 run_bench()
+                return 0
+            if mode.value.equal("composition-bench"):
+                run_composition_bench()
                 return 0
         Option.none:
             pass
