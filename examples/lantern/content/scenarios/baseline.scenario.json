@@ -1,0 +1,59 @@
+{
+  "actions": [
+    {
+      "action": "strike"
+    },
+    {
+      "action": "strike"
+    }
+  ],
+  "assertions": {
+    "outcome": "defeat",
+    "turns": [
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 20
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 20
+            }
+          }
+        },
+        "turn": 1
+      },
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 10
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 0
+            }
+          }
+        },
+        "turn": 2
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 2,
+    "actions": 2,
+    "rejected": 0,
+    "turns": 2
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.baseline",
+  "revision": "",
+  "scene": "scene.lantern",
+  "seed": 0,
+  "tick_limit": 10
+}

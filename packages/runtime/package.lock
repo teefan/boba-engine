@@ -1,0 +1,15 @@
+schema_version = 2
+root_package = "boba.runtime"
+root_package_id = "356766b5f9d4cd3614b957aafcd207f443e66b7789749a8b6475bb2665be98da"
+
+[[package]]
+name = "boba.runtime"
+kind = "library"
+version = "0.1.0"
+instance_id = "356766b5f9d4cd3614b957aafcd207f443e66b7789749a8b6475bb2665be98da"
+source_kind = "path"
+source_path = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime"
+manifest_path = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime/package.toml"
+source_root = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime/src"
+dependencies = []
+dependency_ids = []

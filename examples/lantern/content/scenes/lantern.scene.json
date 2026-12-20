@@ -1,0 +1,45 @@
+{
+  "format": "boba.scene.v1",
+  "id": "scene.lantern",
+  "nodes": [
+    {
+      "components": [
+        {
+          "fields": {
+            "hp.current": 50,
+            "hp.maximum": 100
+          },
+          "id": "vitals",
+          "type": "demo.health"
+        },
+        {
+          "fields": {
+            "encounter.heavy_strike_available": true
+          },
+          "id": "encounter",
+          "type": "demo.encounter"
+        }
+      ],
+      "enabled": true,
+      "id": "hero",
+      "name": "Hero",
+      "parent": null
+    },
+    {
+      "components": [
+        {
+          "fields": {
+            "hp.current": 30,
+            "hp.maximum": 30
+          },
+          "id": "vitals",
+          "type": "demo.health"
+        }
+      ],
+      "enabled": true,
+      "id": "beetle",
+      "name": "Cave Beetle",
+      "parent": null
+    }
+  ]
+}

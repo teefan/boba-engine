@@ -1,0 +1,657 @@
+## Read-only discovery operations.
+
+import std.fs as fs
+import std.string as string
+import std.vec as vec
+
+import boba.dev.compiler_reader as compiler_reader
+import boba.dev.doc_util as doc_util
+import boba.dev.project as project_mod
+import boba.dev.protocol as protocol
+import boba.dev.runner_client as runner_client
+import boba.dev.scenario as scenario_mod
+import boba.dev.state as state_mod
+import boba.dev.target as target_mod
+import boba.runtime.errors as errors
+import boba.runtime.json as json
+import boba.runtime.scene as scene_mod
+import boba.runtime.schema as schema_mod
+import boba.runtime.value as value_mod
+
+
+function source_to_json(span: schema_mod.SourceSpan) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("path", span.path.as_str())
+    obj.set_int("line", long<-span.line)
+    obj.set_int("column", long<-span.column)
+    obj.set_int("end_line", long<-span.end_line)
+    obj.set_int("end_column", long<-span.end_column)
+    if span.doc.len() > 0:
+        obj.set_string("doc", span.doc.as_str())
+    return obj
+
+
+function field_to_json(field: schema_mod.FieldDef) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("id", field.id.as_str())
+    obj.set_string("name", field.name.as_str())
+    obj.set_string("label", field.label.as_str())
+    obj.set_string("description", field.description.as_str())
+    obj.set_string("units", field.units.as_str())
+    obj.set_string("kind", value_kind_name(field.kind))
+    if field.has_min_int:
+        obj.set_int("min", field.min_int)
+    if field.has_max_int:
+        obj.set_int("max", field.max_int)
+    if field.has_min_float:
+        obj.set_float("min", field.min_float)
+    if field.has_max_float:
+        obj.set_float("max", field.max_float)
+    obj.set_bool("editable", field.editable)
+    obj.set_bool("persistent", field.persistent)
+    obj.set_bool("transient", field.transient)
+    obj.set_bool("sensitive", field.sensitive)
+    if field.has_default:
+        obj.set("default", state_mod.field_value_to_json(field.default_value))
+    if field.kind == value_mod_kind_enum():
+        var choices = json.make_array()
+        var index: ptr_uint = 0
+        while index < field.choices.len():
+            let item = field.choices.get(index) else:
+                break
+            let choice = unsafe: read(item)
+            var choice_obj = json.make_object()
+            choice_obj.set_int("value", choice.value)
+            choice_obj.set_string("label", choice.label.as_str())
+            choices.push(choice_obj)
+            index += 1
+        obj.set("choices", choices)
+    obj.set("source", source_to_json(field.source))
+    return obj
+
+
+function value_kind_name(kind: value_mod.FieldKind) -> str:
+    match kind:
+        value_mod.FieldKind.boolean:
+            return "boolean"
+        value_mod.FieldKind.integer:
+            return "integer"
+        value_mod.FieldKind.enum_:
+            return "enum"
+        value_mod.FieldKind.floating:
+            return "float"
+        value_mod.FieldKind.text:
+            return "text"
+    return "unknown"
+
+
+function value_mod_kind_enum() -> value_mod.FieldKind:
+    return value_mod.FieldKind.enum_
+
+
+function component_to_json(component: schema_mod.ComponentDef) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("id", component.id.as_str())
+    obj.set_string("name", component.name.as_str())
+    obj.set_string("label", component.label.as_str())
+    obj.set_string("description", component.description.as_str())
+    obj.set_int("version", long<-component.version)
+    obj.set_bool("custom_validation", component.custom_validation)
+    var req_arr = json.make_array()
+    var req_idx: ptr_uint = 0
+    while req_idx < component.requires.len():
+        let rp = component.requires.get(req_idx) else:
+            break
+        req_arr.push_string(unsafe: read(rp).as_str())
+        req_idx += 1
+    obj.set("requires", req_arr)
+    var conf_arr = json.make_array()
+    var conf_idx: ptr_uint = 0
+    while conf_idx < component.conflicts.len():
+        let cp = component.conflicts.get(conf_idx) else:
+            break
+        conf_arr.push_string(unsafe: read(cp).as_str())
+        conf_idx += 1
+    obj.set("conflicts", conf_arr)
+    obj.set("source", source_to_json(component.source))
+    var fields_array = json.make_array()
+    var index: ptr_uint = 0
+    while index < component.fields.len():
+        let field_ptr = component.fields.get(index) else:
+            break
+        fields_array.push(field_to_json(unsafe: read(field_ptr)))
+        index += 1
+    obj.set("fields", fields_array)
+    return obj
+
+
+function action_to_json(action: schema_mod.ActionDef) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("id", action.id.as_str())
+    obj.set_string("label", action.label.as_str())
+    obj.set_string("description", action.description.as_str())
+    return obj
+
+
+public function handle_capabilities(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    var result = json.make_object()
+    result.set_string("protocol", protocol.PROTOCOL_VERSION)
+    result.set_string("project", project.id.as_str())
+    var protocols = json.make_array()
+    protocols.push_string("boba.v1")
+    protocols.push_string("boba.runner.v1")
+    result.set("protocols", protocols)
+    var ops = json.make_array()
+    var index: ptr_uint = 0
+    while index < protocol.OPERATION_COUNT:
+        let op = protocol.OPERATIONS[index]
+        var op_obj = json.make_object()
+        op_obj.set_string("id", op.id)
+        op_obj.set_string("family", op.family)
+        op_obj.set_string("summary", op.summary)
+        op_obj.set_string("capability", op.capability)
+        op_obj.set_string("input_schema", op.input_schema)
+        op_obj.set_string("output_schema", op.output_schema)
+        op_obj.set_string("scope", op.scope)
+        op_obj.set_bool("mutates", op.needs_lock)
+        op_obj.set_bool("idempotent", op.idempotent)
+        op_obj.set_bool("reversible", op.reversible)
+        ops.push(op_obj)
+        index += 1
+    result.set("operations", ops)
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(),
+        st.revision.as_str(),
+        false,
+        0,
+        result,
+    ))
+
+
+public function handle_project_summary(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: scenes.release()
+    var scenarios = scenario_mod.load_scenarios(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: scenarios.release()
+    var result = json.make_object()
+    result.set_string("id", project.id.as_str())
+    result.set_string("name", project.name.as_str())
+    result.set_string("analysis_entry", project.analysis_entry.as_str())
+    result.set_string("schema_module", project.schema_module.as_str())
+    result.set_string("adapter_module", project.adapter_module.as_str())
+    result.set_string("startup_scene", project.startup_scene.as_str())
+    var formats = json.make_array()
+    formats.push_string("boba.project.v1")
+    formats.push_string("boba.descriptor.v1")
+    formats.push_string("boba.scene.v1")
+    formats.push_string("boba.scenario.v1")
+    formats.push_string("boba.snapshot.v1")
+    result.set("formats", formats)
+    var roots = json.make_array()
+    var rindex: ptr_uint = 0
+    while rindex < project.content_roots.len():
+        let item = project.content_roots.get(rindex) else:
+            break
+        roots.push_string(unsafe: read(item).as_str())
+        rindex += 1
+    result.set("content_roots", roots)
+    var deps = json.make_array()
+    var dindex: ptr_uint = 0
+    while dindex < project.dependencies.len():
+        let item = project.dependencies.get(dindex) else:
+            break
+        deps.push_string(unsafe: read(item).as_str())
+        dindex += 1
+    result.set("dependencies", deps)
+    var compiler_obj = json.make_object()
+    compiler_obj.set_string("version", project.schema.compiler_version.as_str())
+    compiler_obj.set_string("commit", project.schema.compiler_commit.as_str())
+    compiler_obj.set_string("target", project.schema.target.as_str())
+    compiler_obj.set_string("inspection", project.schema.inspection_mode.as_str())
+    compiler_obj.set_bool("blocked", project.inspection_blocked)
+    compiler_obj.set_string("detail", project.inspection_detail.as_str())
+    result.set("compiler", compiler_obj)
+    var generator_obj = json.make_object()
+    generator_obj.set_string("version", project.schema.generator_version.as_str())
+    result.set("generator", generator_obj)
+    var fingerprints = json.make_object()
+    fingerprints.set_string("schema", project.schema_fingerprint.as_str())
+    fingerprints.set_string("runner", project.runner_fingerprint.as_str())
+    fingerprints.set_string("dependencies", project.deps_fingerprint.as_str())
+    result.set("fingerprints", fingerprints)
+    var runner_obj = json.make_object()
+    runner_obj.set_string("binary", project.runner_binary.as_str())
+    runner_obj.set_string("generated_adapter", project.generated_adapter.as_str())
+    runner_obj.set_string("manifest", project.adapter_manifest.as_str())
+    result.set("runner", runner_obj)
+    var schema_obj = json.make_object()
+    var components = json.make_array()
+    var cindex: ptr_uint = 0
+    while cindex < project.schema.components.len():
+        let comp_ptr = project.schema.components.get(cindex) else:
+            break
+        let comp = unsafe: read(comp_ptr)
+        var comp_obj = json.make_object()
+        comp_obj.set_string("id", comp.id.as_str())
+        comp_obj.set_string("name", comp.name.as_str())
+        comp_obj.set_string("label", comp.label.as_str())
+        comp_obj.set_string("description", comp.description.as_str())
+        comp_obj.set_int("version", long<-comp.version)
+        comp_obj.set_int("field_count", long<-comp.fields.len())
+        var field_ids = json.make_array()
+        var findex: ptr_uint = 0
+        while findex < comp.fields.len():
+            let fd = comp.fields.get(findex) else:
+                break
+            field_ids.push_string(unsafe: read(fd).id.as_str())
+            findex += 1
+        comp_obj.set("field_ids", field_ids)
+        components.push(comp_obj)
+        cindex += 1
+    schema_obj.set("components", components)
+    var actions = json.make_array()
+    var aindex: ptr_uint = 0
+    while aindex < project.schema.actions.len():
+        let action_ptr = project.schema.actions.get(aindex) else:
+            break
+        actions.push(action_to_json(unsafe: read(action_ptr)))
+        aindex += 1
+    schema_obj.set("actions", actions)
+    result.set("schema", schema_obj)
+    var scene_list = json.make_array()
+    var sindex: ptr_uint = 0
+    while sindex < scenes.len():
+        let sp = scenes.get(sindex) else:
+            break
+        let item = unsafe: read(sp)
+        var so = json.make_object()
+        so.set_string("id", item.id.as_str())
+        so.set_string("path", item.rel_path.as_str())
+        scene_list.push(so)
+        sindex += 1
+    result.set("scenes", scene_list)
+    var scenario_list = json.make_array()
+    var scindex: ptr_uint = 0
+    while scindex < scenarios.len():
+        let sp = scenarios.get(scindex) else:
+            break
+        let item = unsafe: read(sp)
+        var so = json.make_object()
+        so.set_string("id", item.id.as_str())
+        so.set_string("path", item.rel_path.as_str())
+        scenario_list.push(so)
+        scindex += 1
+    result.set("scenarios", scenario_list)
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(),
+        st.revision.as_str(),
+        false,
+        0,
+        result,
+    ))
+
+
+public function handle_project_check(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: scenes.release()
+    var scenarios = scenario_mod.load_scenarios(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: scenarios.release()
+    var result = json.make_object()
+    result.set_bool("valid", true)
+    result.set_bool("inspection_blocked", project.inspection_blocked)
+    result.set_string("inspection_detail", project.inspection_detail.as_str())
+    var analysis_abs = try project_mod.resolve_existing_path(project.root.as_str(), project.analysis_entry.as_str())
+    defer: analysis_abs.release()
+    var probe = compiler_reader.probe_compiler_inspect(analysis_abs.as_str())
+    defer: probe.release()
+    var compiler_check = json.make_object()
+    compiler_check.set_bool("available", probe.available)
+    compiler_check.set_string("status", probe.status.as_str())
+    compiler_check.set_string("detail", probe.detail.as_str())
+    result.set("compiler_inspect", compiler_check)
+    var manifest_check_obj = json.make_object()
+    var manifest_present = false
+    var manifest_ok = false
+    var manifest_message = string.String.create()
+    defer: manifest_message.release()
+    match project_mod.resolve_existing_path(project.root.as_str(), project.adapter_manifest.as_str()):
+        Result.success as manifest_path:
+            manifest_present = true
+            var manifest_path_value = manifest_path.value
+            defer: manifest_path_value.release()
+            match runner_client.check_adapter_manifest(ref_of(project)):
+                Result.success:
+                    manifest_ok = true
+                    manifest_message.append("ok")
+                Result.failure as failure:
+                    manifest_message.append(failure.error.code.as_str())
+                    manifest_message.append(": ")
+                    manifest_message.append(failure.error.message.as_str())
+                    failure.error.release()
+        Result.failure as failure:
+            manifest_message.append("manifest not generated")
+            failure.error.release()
+    manifest_check_obj.set_bool("present", manifest_present)
+    manifest_check_obj.set_bool("ok", manifest_ok)
+    manifest_check_obj.set_string("message", manifest_message.as_str())
+    result.set("adapter_manifest", manifest_check_obj)
+    result.set_int("scene_count", long<-scenes.len())
+    result.set_int("scenario_count", long<-scenarios.len())
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(),
+        st.revision.as_str(),
+        false,
+        0,
+        result,
+    ))
+
+
+public function handle_schema_describe(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    let args = ptr_of(meta.args)
+    var type_value = try doc_util.req_string(args, "type", "schema.describe args")
+    defer: type_value.release()
+    let component = project.schema.find_component(type_value.as_str()) else:
+        var target = array[str, 1](type_value.as_str())
+        let diag = protocol.diag_with_target("BOBA_UNKNOWN_TYPE", "unknown component type", target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+        ))
+    let field_opt = unsafe: read(args).get("field")
+    if field_opt != null:
+        let field_name = unsafe: read(field_opt).as_string() else:
+            let diag = protocol.diag_basic("BOBA_DOCUMENT_TYPE", "field must be a string")
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+            ))
+        let field_ptr = project.schema.find_field(type_value.as_str(), field_name) else:
+            var target = array[str, 2](type_value.as_str(), field_name)
+            let diag = protocol.diag_with_target("BOBA_UNKNOWN_FIELD", "unknown component field", target.as_span())
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+            ))
+        var result = json.make_object()
+        result.set_string("type", type_value.as_str())
+        result.set("field", field_to_json(unsafe: read(field_ptr)))
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+            meta.request_id.as_str(), st.revision.as_str(), false, 0, result,
+        ))
+    let result = component_to_json(unsafe: read(component))
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(), st.revision.as_str(), false, 0, result,
+    ))
+
+
+public function handle_scene_inspect(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    let args = ptr_of(meta.args)
+    var scene_id = string.String.create()
+    defer: scene_id.release()
+    let scene_arg = unsafe: read(args).get("scene")
+    if scene_arg != null:
+        match unsafe: read(scene_arg).as_string():
+            Option.some as parsed:
+                scene_id.append(parsed.value)
+            Option.none:
+                let diag = protocol.diag_basic("BOBA_DOCUMENT_TYPE", "scene must be a string")
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+                ))
+    var target = target_mod.load_target_scene(
+        ref_of(project),
+        scene_id.as_str(),
+        meta.transaction.as_str(),
+        meta.has_transaction,
+    ) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: target.release()
+    var result = json.make_object()
+    result.set_string("scene", target.scene_id.as_str())
+    result.set_string("source", target.rel_path.as_str())
+    result.set_string("revision", target.revision.as_str())
+    result.set_string("content_hash", target.canonical_hash.as_str())
+    if target.is_draft:
+        result.set_string("draft_transaction", target.draft_transaction.as_str())
+        result.set_int("draft_version", target.draft_version)
+    else:
+        result.set_null("draft_transaction")
+        result.set_null("draft_version")
+    result.set("document", scene_mod.scene_to_json(target.document))
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(),
+        target.revision.as_str(),
+        target.is_draft,
+        target.draft_version,
+        result,
+    ))
+
+
+function args_triplet_diag(code: str, message: str, keys: span[str]) -> json.JsonValue:
+    return protocol.diag_with_target(code, message, keys)
+
+
+public function handle_property_inspect(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    let args = ptr_of(meta.args)
+    var scene_id = try doc_util.req_string(args, "scene", "property.inspect args")
+    defer: scene_id.release()
+    var node_id = try doc_util.req_string(args, "node", "property.inspect args")
+    defer: node_id.release()
+    var component_id = try doc_util.req_string(args, "component", "property.inspect args")
+    defer: component_id.release()
+    var field_id = try doc_util.req_string(args, "field", "property.inspect args")
+    defer: field_id.release()
+    var target = target_mod.load_target_scene(
+        ref_of(project), scene_id.as_str(), meta.transaction.as_str(), meta.has_transaction,
+    ) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: target.release()
+    var path_target = array[str, 4](scene_id.as_str(), node_id.as_str(), component_id.as_str(), field_id.as_str())
+    let node_index = target.document.find_node_index(node_id.as_str()) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "scene node not found", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let node_ptr = target.document.nodes.get(node_index) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "scene node missing", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let node = unsafe: read(node_ptr)
+    let comp_index = scene_mod.scene_node_component_index(node, component_id.as_str()) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "component not found on node", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let comp_ptr = node.components.get(comp_index) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "component missing", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let comp = unsafe: read(comp_ptr)
+    let field_index = scene_mod.scene_field_index(comp, field_id.as_str()) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "field not found on component", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let field_ptr = comp.fields.get(field_index) else:
+        let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "field missing", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let field_def_ptr = project.schema.find_field(comp.type_id.as_str(), field_id.as_str()) else:
+        let diag = protocol.diag_with_target("BOBA_UNKNOWN_FIELD", "unknown component field", path_target.as_span())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+            protocol.diagnostics_one(diag), 1,
+        ))
+    let value = unsafe: read(field_ptr)
+    var result = json.make_object()
+    result.set_string("scene", scene_id.as_str())
+    result.set_string("node", node_id.as_str())
+    result.set_string("component", component_id.as_str())
+    result.set_string("type", comp.type_id.as_str())
+    result.set_string("field", field_id.as_str())
+    result.set("value", state_mod.field_value_to_json(value.value))
+    result.set("schema", field_to_json(unsafe: read(field_def_ptr)))
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+        meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version, result,
+    ))
+
+
+public function handle_graph_resolve(
+    project: ref[project_mod.Project],
+    meta: ref[protocol.RequestMeta],
+) -> Result[protocol.ResponseOutcome, errors.RuntimeError]:
+    var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: st.release()
+    let args = ptr_of(meta.args)
+    var target_id = try doc_util.req_string(args, "id", "graph.resolve args")
+    defer: target_id.release()
+    var scene_id = string.String.create()
+    defer: scene_id.release()
+    let scene_arg = unsafe: read(args).get("scene")
+    if scene_arg != null:
+        match unsafe: read(scene_arg).as_string():
+            Option.some as parsed:
+                scene_id.append(parsed.value)
+            Option.none:
+                let diag = protocol.diag_basic("BOBA_DOCUMENT_TYPE", "scene must be a string")
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+                ))
+    var target = target_mod.load_target_scene(
+        ref_of(project), scene_id.as_str(), meta.transaction.as_str(), meta.has_transaction,
+    ) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: target.release()
+    let node_index = target.document.find_node_index(target_id.as_str())
+    match node_index:
+        Option.some as node_index_payload:
+            let node_ptr = target.document.nodes.get(node_index_payload.value) else:
+                return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "node missing")
+            let node = unsafe: read(node_ptr)
+            var result = json.make_object()
+            result.set_string("kind", "node")
+            result.set_string("id", node.id.as_str())
+            result.set_string("scene", target.scene_id.as_str())
+            if node.has_parent:
+                result.set_string("parent", node.parent_id.as_str())
+            else:
+                result.set_null("parent")
+            var children = json.make_array()
+            var nindex: ptr_uint = 0
+            while nindex < target.document.nodes.len():
+                let other_ptr = target.document.nodes.get(nindex) else:
+                    break
+                let other = unsafe: read(other_ptr)
+                if other.has_parent and other.parent_id.as_str().equal(node.id.as_str()):
+                    children.push_string(other.id.as_str())
+                nindex += 1
+            result.set("children", children)
+            var comps = json.make_array()
+            var cindex: ptr_uint = 0
+            while cindex < node.components.len():
+                let comp_ptr = node.components.get(cindex) else:
+                    break
+                let comp = unsafe: read(comp_ptr)
+                var comp_obj = json.make_object()
+                comp_obj.set_string("id", comp.id.as_str())
+                comp_obj.set_string("type", comp.type_id.as_str())
+                var fields = json.make_array()
+                var findex: ptr_uint = 0
+                while findex < comp.fields.len():
+                    let fp = comp.fields.get(findex) else:
+                        break
+                    fields.push_string(unsafe: read(fp).id.as_str())
+                    findex += 1
+                comp_obj.set("fields", fields)
+                comps.push(comp_obj)
+                cindex += 1
+            result.set("components", comps)
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+                meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version, result,
+            ))
+        Option.none:
+            pass
+    # Fall back to component instance id.
+    var nindex: ptr_uint = 0
+    while nindex < target.document.nodes.len():
+        let node_ptr = target.document.nodes.get(nindex) else:
+            break
+        let node = unsafe: read(node_ptr)
+        var cindex: ptr_uint = 0
+        while cindex < node.components.len():
+            let comp_ptr = node.components.get(cindex) else:
+                break
+            let comp = unsafe: read(comp_ptr)
+            if comp.id.as_str().equal(target_id.as_str()):
+                var result = json.make_object()
+                result.set_string("kind", "component")
+                result.set_string("id", comp.id.as_str())
+                result.set_string("scene", target.scene_id.as_str())
+                result.set_string("node", node.id.as_str())
+                result.set_string("type", comp.type_id.as_str())
+                var fields = json.make_array()
+                var findex: ptr_uint = 0
+                while findex < comp.fields.len():
+                    let fp = comp.fields.get(findex) else:
+                        break
+                    fields.push_string(unsafe: read(fp).id.as_str())
+                    findex += 1
+                result.set("fields", fields)
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+                    meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version, result,
+                ))
+            cindex += 1
+        nindex += 1
+    var diag_target = array[str, 1](target_id.as_str())
+    let diag = protocol.diag_with_target("BOBA_MISSING_TARGET", "node or component id not found", diag_target.as_span())
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+        meta.request_id.as_str(), target.revision.as_str(), target.is_draft, target.draft_version,
+        protocol.diagnostics_one(diag), 1,
+    ))

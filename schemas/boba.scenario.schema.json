@@ -1,0 +1,85 @@
+{
+  "$id": "boba.scenario.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "assertions": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "turns": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "code": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string"
+              },
+              "state": {
+                "type": "object"
+              },
+              "turn": {
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "expected_metrics": {
+      "type": "object"
+    },
+    "format": {
+      "const": "boba.scenario.v1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "string"
+    },
+    "scene": {
+      "type": "string"
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "tick_limit": {
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "scene",
+    "actions"
+  ],
+  "title": "Boba scenario document",
+  "type": "object"
+}

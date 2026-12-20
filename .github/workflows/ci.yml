@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify M0-M3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out pinned Milk Tea compiler revision
+        uses: actions/checkout@v4
+        with:
+          repository: teefan/mt-lang
+          ref: 41d1498b3d67706bd47a5cc1692d0d108e7727cd
+          path: mt-lang
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential libssl-dev zlib1g-dev libzstd-dev libbrotli-dev python3
+      - name: Verify
+        env:
+          MTC_BIN: ${{ github.workspace }}/mt-lang/vendor/bootstrap/linux-x86_64/mtc
+        run: ./tools/verify.sh

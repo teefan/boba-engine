@@ -1,0 +1,92 @@
+{
+  "actions": [
+    {
+      "action": "move_right"
+    },
+    {
+      "action": "collect"
+    },
+    {
+      "action": "move_right"
+    },
+    {
+      "action": "deliver"
+    }
+  ],
+  "assertions": {
+    "outcome": "defeat",
+    "turns": [
+      {
+        "accepted": true,
+        "state": {
+          "courier": {
+            "orchard.courier_input": {
+              "input.display_label": "Courier",
+              "input.enabled": true
+            },
+            "orchard.grid_cell": {
+              "grid.column": 1
+            }
+          }
+        },
+        "turn": 1
+      },
+      {
+        "accepted": true,
+        "state": {
+          "courier": {
+            "orchard.basket": {
+              "basket.count": 1
+            },
+            "orchard.delivery_progress": {
+              "progress.apples_remaining": 1
+            }
+          }
+        },
+        "turn": 2
+      },
+      {
+        "accepted": true,
+        "state": {
+          "courier": {
+            "orchard.basket": {
+              "basket.count": 1
+            },
+            "orchard.grid_cell": {
+              "grid.column": 2
+            }
+          }
+        },
+        "turn": 3
+      },
+      {
+        "accepted": true,
+        "outcome": "defeat",
+        "state": {
+          "courier": {
+            "orchard.basket": {
+              "basket.count": 0
+            },
+            "orchard.delivery_progress": {
+              "progress.apples_remaining": 1,
+              "progress.delivered": 1
+            }
+          }
+        },
+        "turn": 4
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 4,
+    "actions": 4,
+    "rejected": 0,
+    "turns": 4
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.orchard_baseline",
+  "revision": "",
+  "scene": "scene.orchard",
+  "seed": 0,
+  "tick_limit": 10
+}

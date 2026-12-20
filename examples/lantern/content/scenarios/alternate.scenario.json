@@ -1,0 +1,78 @@
+{
+  "actions": [
+    {
+      "action": "heavy_strike"
+    },
+    {
+      "action": "strike"
+    },
+    {
+      "action": "strike"
+    }
+  ],
+  "assertions": {
+    "outcome": "victory",
+    "turns": [
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 15
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 45
+            }
+          }
+        },
+        "turn": 1
+      },
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 5
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 15
+            }
+          }
+        },
+        "turn": 2
+      },
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 0
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 15
+            }
+          }
+        },
+        "turn": 3
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 3,
+    "actions": 3,
+    "rejected": 0,
+    "turns": 3
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.alternate",
+  "revision": "",
+  "scene": "scene.lantern",
+  "seed": 0,
+  "tick_limit": 10
+}

@@ -1,0 +1,6 @@
+build/
+tmp/
+.boba/
+__pycache__/
+*.pyc
+*.tmp.*

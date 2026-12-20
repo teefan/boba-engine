@@ -1,0 +1,60 @@
+{
+  "actions": [
+    {
+      "action": "heavy_strike"
+    },
+    {
+      "action": "heavy_strike"
+    }
+  ],
+  "assertions": {
+    "outcome": "ongoing",
+    "turns": [
+      {
+        "accepted": true,
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 15
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 45
+            }
+          }
+        },
+        "turn": 1
+      },
+      {
+        "accepted": false,
+        "code": "BOBA_ACTION_UNAVAILABLE",
+        "state": {
+          "beetle": {
+            "demo.health": {
+              "hp.current": 15
+            }
+          },
+          "hero": {
+            "demo.health": {
+              "hp.current": 45
+            }
+          }
+        },
+        "turn": 1
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 1,
+    "actions": 2,
+    "rejected": 1,
+    "turns": 1
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.illegal_repeat",
+  "revision": "",
+  "scene": "scene.lantern",
+  "seed": 0,
+  "tick_limit": 10
+}

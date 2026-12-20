@@ -1,0 +1,14 @@
+[package]
+name = "boba.dev"
+version = "0.1.0"
+kind = "library"
+source_root = "src"
+
+[profile]
+default = "debug"
+
+[platform]
+default = "linux"
+
+[dependencies]
+"boba.runtime" = { path = "../runtime", version = "0.1.0" }

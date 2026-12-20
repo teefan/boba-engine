@@ -1,0 +1,21 @@
+{
+  "adapter_module": "orchard.generated_adapter",
+  "analysis_entry": "src/orchard/schema.mt",
+  "content_roots": [
+    "content"
+  ],
+  "dependencies": [
+    "boba.runtime 0.1.0"
+  ],
+  "descriptor": "schemas/orchard.descriptor.json",
+  "format": "boba.project.v1",
+  "id": "orchard",
+  "name": "Orchard",
+  "runner": {
+    "binary": "build/orchard-runner",
+    "generated_adapter": "src/orchard/generated_adapter.mt",
+    "manifest": "generated/adapter_manifest.json"
+  },
+  "schema_module": "orchard.schema",
+  "startup_scene": "scene.orchard"
+}

@@ -1,0 +1,43 @@
+{
+  "actions": [
+    {
+      "action": "move_left"
+    }
+  ],
+  "assertions": {
+    "outcome": "ongoing",
+    "turns": [
+      {
+        "accepted": false,
+        "code": "BOBA_ACTION_ILLEGAL",
+        "state": {
+          "courier": {
+            "orchard.basket": {
+              "basket.count": 0
+            },
+            "orchard.delivery_progress": {
+              "progress.apples_remaining": 2,
+              "progress.delivered": 0
+            },
+            "orchard.grid_cell": {
+              "grid.column": 0
+            }
+          }
+        },
+        "turn": 0
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 0,
+    "actions": 1,
+    "rejected": 1,
+    "turns": 0
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.orchard_illegal_move",
+  "revision": "",
+  "scene": "scene.orchard",
+  "seed": 0,
+  "tick_limit": 10
+}

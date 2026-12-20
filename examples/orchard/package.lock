@@ -1,0 +1,27 @@
+schema_version = 2
+root_package = "orchard"
+root_package_id = "416b2ca4582ba25a63aa48b66184a4782c1bf070fe00e2989e51d460ba23b813"
+
+[[package]]
+name = "boba.runtime"
+kind = "library"
+version = "0.1.0"
+instance_id = "356766b5f9d4cd3614b957aafcd207f443e66b7789749a8b6475bb2665be98da"
+source_kind = "path"
+source_path = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime"
+manifest_path = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime/package.toml"
+source_root = "/home/teefan/Projects/MilkTea/boba-engine/packages/runtime/src"
+dependencies = []
+dependency_ids = []
+
+[[package]]
+name = "orchard"
+kind = "application"
+version = "0.1.0"
+instance_id = "416b2ca4582ba25a63aa48b66184a4782c1bf070fe00e2989e51d460ba23b813"
+source_kind = "path"
+source_path = "/home/teefan/Projects/MilkTea/boba-engine/examples/orchard"
+manifest_path = "/home/teefan/Projects/MilkTea/boba-engine/examples/orchard/package.toml"
+source_root = "/home/teefan/Projects/MilkTea/boba-engine/examples/orchard/src"
+dependencies = ["boba.runtime"]
+dependency_ids = ["356766b5f9d4cd3614b957aafcd207f443e66b7789749a8b6475bb2665be98da"]

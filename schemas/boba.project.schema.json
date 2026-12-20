@@ -1,0 +1,78 @@
+{
+  "$id": "boba.project.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "adapter_module": {
+      "type": "string"
+    },
+    "analysis_entry": {
+      "type": "string"
+    },
+    "content_roots": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "dependencies": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "descriptor": {
+      "type": "string"
+    },
+    "format": {
+      "const": "boba.project.v1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "runner": {
+      "additionalProperties": false,
+      "properties": {
+        "binary": {
+          "type": "string"
+        },
+        "generated_adapter": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "binary",
+        "generated_adapter",
+        "manifest"
+      ],
+      "type": "object"
+    },
+    "schema_module": {
+      "type": "string"
+    },
+    "startup_scene": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "name",
+    "descriptor",
+    "analysis_entry",
+    "schema_module",
+    "adapter_module",
+    "content_roots",
+    "startup_scene",
+    "runner"
+  ],
+  "title": "Boba project manifest",
+  "type": "object"
+}

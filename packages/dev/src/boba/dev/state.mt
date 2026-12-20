@@ -1,0 +1,876 @@
+## Persistent development state: revisions, history, drafts, recovery, and
+## idempotency records under .boba/.
+
+import std.fmt as fmt_mod
+import std.fs as fs
+import std.path as path_ops
+import std.string as string
+import std.vec as vec
+
+import boba.dev.doc_util as doc_util
+import boba.dev.io_util as io_util
+import boba.runtime.errors as errors
+import boba.runtime.json as json
+import boba.runtime.scene as scene_mod
+import boba.runtime.schema as schema_mod
+import boba.runtime.value as value_mod
+
+
+public const STATE_FORMAT: str = "boba.state.v1"
+public const DRAFTS_FORMAT: str = "boba.drafts.v1"
+public const RECOVERY_FORMAT: str = "boba.recovery.v1"
+public const IDEMPOTENCY_FORMAT: str = "boba.idempotency.v1"
+
+
+public struct CommitRecord:
+    revision: string.String
+    previous: string.String
+    kind: string.String
+    path: string.String
+    scene: string.String
+    node: string.String
+    component: string.String
+    type_id: string.String
+    field: string.String
+    before_value: value_mod.FieldValue
+    after_value: value_mod.FieldValue
+    before_hash: string.String
+    after_hash: string.String
+    undo_of: string.String
+
+
+public struct ProjectState:
+    format: string.String
+    revision: string.String
+    next_revision: ulong
+    next_draft: ulong
+    next_report: ulong
+    history: vec.Vec[CommitRecord]
+
+
+public struct DraftDocument:
+    path: string.String
+    scene_id: string.String
+    base_hash: string.String
+    base_doc: scene_mod.SceneSpec
+    current_doc: scene_mod.SceneSpec
+
+
+public struct Draft:
+    id: string.String
+    owner: string.String
+    base_revision: string.String
+    base_schema_fingerprint: string.String
+    base_runner_fingerprint: string.String
+    version: long
+    documents: vec.Vec[DraftDocument]
+
+
+public struct DraftStore:
+    format: string.String
+    drafts: vec.Vec[Draft]
+
+
+public struct RecoveryRecord:
+    format: string.String
+    kind: string.String
+    target_path: string.String
+    temp_path: string.String
+    before_hash: string.String
+    after_hash: string.String
+    draft_id: string.String
+    new_state: ProjectState
+
+
+public struct IdempotencyEntry:
+    scope: string.String
+    request_hash: string.String
+    response: json.JsonValue
+
+
+public struct IdempotencyStore:
+    format: string.String
+    entries: vec.Vec[IdempotencyEntry]
+
+
+extending CommitRecord:
+    public editable function release() -> void:
+        this.revision.release()
+        this.previous.release()
+        this.kind.release()
+        this.path.release()
+        this.scene.release()
+        this.node.release()
+        this.component.release()
+        this.type_id.release()
+        this.field.release()
+        this.before_value.release()
+        this.after_value.release()
+        this.before_hash.release()
+        this.after_hash.release()
+        this.undo_of.release()
+
+
+extending ProjectState:
+    public static function create() -> ProjectState:
+        return ProjectState(
+            format = string.String.from_str(STATE_FORMAT),
+            revision = string.String.from_str("r1"),
+            next_revision = 2ul,
+            next_draft = 1ul,
+            next_report = 1ul,
+            history = vec.Vec[CommitRecord].create(),
+        )
+
+    public editable function release() -> void:
+        this.format.release()
+        this.revision.release()
+        var index: ptr_uint = 0
+        while index < this.history.len():
+            let item = this.history.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.history.release()
+
+    public function next_revision_id() -> string.String:
+        var result = string.String.create()
+        result.append("r")
+        fmt_mod.append_ulong(ref_of(result), this.next_revision)
+        return result
+
+
+extending DraftDocument:
+    public editable function release() -> void:
+        this.path.release()
+        this.scene_id.release()
+        this.base_hash.release()
+        this.base_doc.release()
+        this.current_doc.release()
+
+
+extending Draft:
+    public editable function release() -> void:
+        this.id.release()
+        this.owner.release()
+        this.base_revision.release()
+        this.base_schema_fingerprint.release()
+        this.base_runner_fingerprint.release()
+        var index: ptr_uint = 0
+        while index < this.documents.len():
+            let item = this.documents.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.documents.release()
+
+
+extending DraftStore:
+    public static function create() -> DraftStore:
+        return DraftStore(
+            format = string.String.from_str(DRAFTS_FORMAT),
+            drafts = vec.Vec[Draft].create(),
+        )
+
+    public editable function release() -> void:
+        this.format.release()
+        var index: ptr_uint = 0
+        while index < this.drafts.len():
+            let item = this.drafts.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.drafts.release()
+
+    public function find_draft(id: str) -> Option[ptr_uint]:
+        var index: ptr_uint = 0
+        while index < this.drafts.len():
+            let item = this.drafts.get(index) else:
+                break
+            if unsafe: read(item).id.as_str().equal(id):
+                return Option[ptr_uint].some(value = index)
+            index += 1
+        return Option[ptr_uint].none()
+
+
+extending RecoveryRecord:
+    public editable function release() -> void:
+        this.format.release()
+        this.kind.release()
+        this.target_path.release()
+        this.temp_path.release()
+        this.before_hash.release()
+        this.after_hash.release()
+        this.draft_id.release()
+        this.new_state.release()
+
+
+extending IdempotencyEntry:
+    public editable function release() -> void:
+        this.scope.release()
+        this.request_hash.release()
+        this.response.release()
+
+
+extending IdempotencyStore:
+    public static function create() -> IdempotencyStore:
+        return IdempotencyStore(
+            format = string.String.from_str(IDEMPOTENCY_FORMAT),
+            entries = vec.Vec[IdempotencyEntry].create(),
+        )
+
+    public editable function release() -> void:
+        this.format.release()
+        var index: ptr_uint = 0
+        while index < this.entries.len():
+            let item = this.entries.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.entries.release()
+
+    public function find(scope: str) -> ptr[IdempotencyEntry]?:
+        var index: ptr_uint = 0
+        while index < this.entries.len():
+            let item = this.entries.get(index) else:
+                return null
+            if unsafe: read(item).scope.as_str().equal(scope):
+                return item
+            index += 1
+        return null
+
+
+public function boba_dir_path(root: str) -> string.String:
+    var result = string.String.create()
+    result.append(root)
+    if result.len() > 0 and result.as_str().byte_at(result.len() - 1) != 47:
+        result.push_byte(47)
+    result.append(".boba")
+    return result
+
+
+function boba_file_path(root: str, name: str) -> string.String:
+    var result = boba_dir_path(root)
+    result.push_byte(47)
+    result.append(name)
+    return result
+
+
+public function ensure_boba_dir(root: str) -> Result[bool, errors.RuntimeError]:
+    var dir = boba_dir_path(root)
+    defer: dir.release()
+    match fs.create_directories(dir.as_str()):
+        Result.success:
+            return Result[bool, errors.RuntimeError].success(value = true)
+        Result.failure as failure:
+            failure.error.release()
+            return doc_util.fail[bool]("BOBA_IO", "cannot create .boba directory")
+
+
+public function recovery_pending(root: str) -> bool:
+    var path = boba_file_path(root, "recovery.json")
+    defer: path.release()
+    return fs.exists(path.as_str())
+
+
+public function file_hash_or_empty(path: str) -> string.String:
+    match io_util.sha256_file(path):
+        Result.success as payload:
+            return payload.value
+        Result.failure as failure:
+            failure.error.release()
+            return string.String.create()
+
+
+public function field_value_to_json(item: value_mod.FieldValue) -> json.JsonValue:
+    match item.kind:
+        value_mod.FieldKind.boolean:
+            return json.make_bool(item.bool_value)
+        value_mod.FieldKind.integer:
+            return json.make_int(item.int_value)
+        value_mod.FieldKind.enum_:
+            return json.make_int(item.int_value)
+        value_mod.FieldKind.floating:
+            return json.make_float(item.float_value)
+        value_mod.FieldKind.text:
+            return json.make_string_copy(item.text_value.as_str())
+    return json.make_null()
+
+
+function state_to_json(state: ProjectState) -> json.JsonValue:
+    var root = json.make_object()
+    root.set_string("format", state.format.as_str())
+    root.set_string("revision", state.revision.as_str())
+    root.set_int("next_revision", long<-state.next_revision)
+    root.set_int("next_draft", long<-state.next_draft)
+    root.set_int("next_report", long<-state.next_report)
+    var history_array = json.make_array()
+    var index: ptr_uint = 0
+    while index < state.history.len():
+        let entry_ptr = state.history.get(index) else:
+            break
+        let entry = unsafe: read(entry_ptr)
+        var obj = json.make_object()
+        obj.set_string("revision", entry.revision.as_str())
+        obj.set_string("previous", entry.previous.as_str())
+        obj.set_string("kind", entry.kind.as_str())
+        obj.set_string("path", entry.path.as_str())
+        obj.set_string("scene", entry.scene.as_str())
+        obj.set_string("node", entry.node.as_str())
+        obj.set_string("component", entry.component.as_str())
+        obj.set_string("type_id", entry.type_id.as_str())
+        obj.set_string("field", entry.field.as_str())
+        obj.set("before", field_value_to_json(entry.before_value))
+        obj.set("after", field_value_to_json(entry.after_value))
+        obj.set_string("before_hash", entry.before_hash.as_str())
+        obj.set_string("after_hash", entry.after_hash.as_str())
+        obj.set_string("undo_of", entry.undo_of.as_str())
+        history_array.push(obj)
+        index += 1
+    root.set("history", history_array)
+    return root
+
+
+function parse_state_json(
+    root: ptr[json.JsonValue],
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[ProjectState, errors.RuntimeError]:
+    let keys = array[str, 6](
+        "format", "revision", "next_revision", "next_draft", "next_report", "history",
+    )
+    match doc_util.check_allowed_keys(root, keys.as_span(), "state"):
+        Option.some as issue:
+            return Result[ProjectState, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    var format_value = try doc_util.req_string(root, "format", "state")
+    if not format_value.as_str().equal(STATE_FORMAT):
+        format_value.release()
+        return doc_util.fail[ProjectState]("BOBA_FORMAT_VERSION", "unsupported state format")
+    format_value.release()
+    var state = ProjectState.create()
+    var completed = false
+    defer:
+        if not completed:
+            state.release()
+    state.revision.release()
+    state.revision = try doc_util.req_string(root, "revision", "state")
+    let next_rev = try doc_util.opt_int(root, "next_revision", 2)
+    let next_draft = try doc_util.opt_int(root, "next_draft", 1)
+    let next_report = try doc_util.opt_int(root, "next_report", 1)
+    if next_rev < 1 or next_draft < 1 or next_report < 1:
+        return doc_util.fail[ProjectState]("BOBA_DOCUMENT_FIELD", "state counters must be positive")
+    state.next_revision = ulong<-next_rev
+    state.next_draft = ulong<-next_draft
+    state.next_report = ulong<-next_report
+    let history_field = unsafe: read(root).get("history")
+    if history_field != null:
+        if not unsafe: read(history_field).is_array():
+            return doc_util.fail[ProjectState]("BOBA_DOCUMENT_TYPE", "state history must be an array")
+        var index: ptr_uint = 0
+        while index < unsafe: read(history_field).array_len():
+            let item = unsafe: read(history_field).array_get(index) else:
+                break
+            var entry_keys = array[str, 14](
+                "revision", "previous", "kind", "path", "scene", "node",
+                "component", "type_id", "field", "before", "after", "before_hash",
+                "after_hash", "undo_of",
+            )
+            match doc_util.check_allowed_keys(item, entry_keys.as_span(), "history entry"):
+                Option.some as issue:
+                    return Result[ProjectState, errors.RuntimeError].failure(error = issue.value)
+                Option.none:
+                    pass
+            var rec = CommitRecord(
+                revision = try doc_util.req_string(item, "revision", "history entry"),
+                previous = try doc_util.req_string(item, "previous", "history entry"),
+                kind = try doc_util.req_string(item, "kind", "history entry"),
+                path = try doc_util.req_string(item, "path", "history entry"),
+                scene = try doc_util.req_string(item, "scene", "history entry"),
+                node = try doc_util.req_string(item, "node", "history entry"),
+                component = try doc_util.req_string(item, "component", "history entry"),
+                type_id = try doc_util.req_string(item, "type_id", "history entry"),
+                field = try doc_util.req_string(item, "field", "history entry"),
+                before_value = value_mod.field_bool(false),
+                after_value = value_mod.field_bool(false),
+                before_hash = try doc_util.req_string(item, "before_hash", "history entry"),
+                after_hash = try doc_util.req_string(item, "after_hash", "history entry"),
+                undo_of = try doc_util.opt_string(item, "undo_of", ""),
+            )
+            let before_ptr = unsafe: read(item).get("before")
+            let after_ptr = unsafe: read(item).get("after")
+            if before_ptr == null or after_ptr == null:
+                rec.release()
+                return doc_util.fail[ProjectState]("BOBA_DOCUMENT_FIELD", "history entry requires before and after values")
+            match unsafe: read(registry).decode_field_value(
+                rec.type_id.as_str(),
+                rec.field.as_str(),
+                before_ptr,
+                false,
+            ):
+                Result.success as decoded:
+                    rec.before_value.release()
+                    rec.before_value = decoded.value
+                Result.failure as failure:
+                    var issue = failure.error
+                    var code = issue.code
+                    var message = issue.message
+                    rec.release()
+                    return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+                        code = code,
+                        message = message,
+                    ))
+            match unsafe: read(registry).decode_field_value(
+                rec.type_id.as_str(),
+                rec.field.as_str(),
+                after_ptr,
+                false,
+            ):
+                Result.success as decoded:
+                    rec.after_value.release()
+                    rec.after_value = decoded.value
+                Result.failure as failure:
+                    var issue = failure.error
+                    var code = issue.code
+                    var message = issue.message
+                    rec.release()
+                    return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+                        code = code,
+                        message = message,
+                    ))
+            state.history.push(rec)
+            index += 1
+    completed = true
+    return Result[ProjectState, errors.RuntimeError].success(value = state)
+
+
+public function load_state(
+    root: str,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[ProjectState, errors.RuntimeError]:
+    var path = boba_file_path(root, "state.json")
+    defer: path.release()
+    if not fs.exists(path.as_str()):
+        return Result[ProjectState, errors.RuntimeError].success(value = ProjectState.create())
+    var content = fs.read_text(path.as_str()) else as failure:
+        failure.release()
+        return doc_util.fail[ProjectState]("BOBA_IO", "cannot read state file")
+    defer: content.release()
+    if content.len() > 4z * 1024z * 1024z:
+        return doc_util.fail[ProjectState]("BOBA_QUOTA", "state file exceeds size limit")
+    var parsed = json.parse_json(content.as_str()) else as failure:
+        return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    return parse_state_json(ptr_of(parsed), registry)
+
+
+public function state_json(state: ProjectState) -> json.JsonValue:
+    return state_to_json(state)
+
+
+public function clone_state(
+    state: ProjectState,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[ProjectState, errors.RuntimeError]:
+    var root = state_to_json(state)
+    defer: root.release()
+    var rendered = json.render_json(root)
+    defer: rendered.release()
+    var parsed = json.parse_json(rendered.as_str()) else as failure:
+        return Result[ProjectState, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    return parse_state_json(ptr_of(parsed), registry)
+
+
+public function save_state(root: str, state: ProjectState) -> Result[bool, errors.RuntimeError]:
+    let ensure = try ensure_boba_dir(root)
+    let _ = ensure
+    var path = boba_file_path(root, "state.json")
+    defer: path.release()
+    var payload = state_to_json(state)
+    defer: payload.release()
+    var rendered = json.render_json_pretty(payload)
+    defer: rendered.release()
+    rendered.push_byte(10)
+    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+
+
+public function clone_scene_document(
+    doc: scene_mod.SceneSpec,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[scene_mod.SceneSpec, errors.RuntimeError]:
+    var root = scene_mod.scene_to_json(doc)
+    defer: root.release()
+    var text_value = json.render_json(root)
+    defer: text_value.release()
+    var parsed = json.parse_json(text_value.as_str()) else as failure:
+        return Result[scene_mod.SceneSpec, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    return scene_mod.parse_scene_document(ptr_of(parsed), registry)
+
+
+function scene_id_of(doc: scene_mod.SceneSpec) -> string.String:
+    return string.String.from_str(doc.id.as_str())
+
+
+function draft_document_to_json(item: DraftDocument) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("path", item.path.as_str())
+    obj.set_string("scene_id", item.scene_id.as_str())
+    obj.set_string("base_hash", item.base_hash.as_str())
+    obj.set("base", scene_mod.scene_to_json(item.base_doc))
+    obj.set("current", scene_mod.scene_to_json(item.current_doc))
+    return obj
+
+
+function draft_to_json(item: Draft) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("id", item.id.as_str())
+    obj.set_string("owner", item.owner.as_str())
+    obj.set_string("base_revision", item.base_revision.as_str())
+    obj.set_string("base_schema_fingerprint", item.base_schema_fingerprint.as_str())
+    obj.set_string("base_runner_fingerprint", item.base_runner_fingerprint.as_str())
+    obj.set_int("version", item.version)
+    var docs = json.make_array()
+    var index: ptr_uint = 0
+    while index < item.documents.len():
+        let doc_ptr = item.documents.get(index) else:
+            break
+        docs.push(draft_document_to_json(unsafe: read(doc_ptr)))
+        index += 1
+    obj.set("documents", docs)
+    return obj
+
+
+function parse_draft_document(
+    obj: ptr[json.JsonValue],
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[DraftDocument, errors.RuntimeError]:
+    let keys = array[str, 5]("path", "scene_id", "base_hash", "base", "current")
+    match doc_util.check_allowed_keys(obj, keys.as_span(), "draft document"):
+        Option.some as issue:
+            return Result[DraftDocument, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    var path = try doc_util.req_string(obj, "path", "draft document")
+    var scene_id = try doc_util.req_string(obj, "scene_id", "draft document")
+    var base_hash = try doc_util.req_string(obj, "base_hash", "draft document")
+    let base_ptr = unsafe: read(obj).get_object("base") else:
+        path.release()
+        scene_id.release()
+        base_hash.release()
+        return doc_util.fail[DraftDocument]("BOBA_DOCUMENT_FIELD", "draft document requires base scene")
+    let current_ptr = unsafe: read(obj).get_object("current") else:
+        path.release()
+        scene_id.release()
+        base_hash.release()
+        return doc_util.fail[DraftDocument]("BOBA_DOCUMENT_FIELD", "draft document requires current scene")
+    var base_doc = scene_mod.parse_scene_document(base_ptr, registry) else as failure:
+        path.release()
+        scene_id.release()
+        base_hash.release()
+        return Result[DraftDocument, errors.RuntimeError].failure(error = failure)
+    var current_doc = scene_mod.parse_scene_document(current_ptr, registry) else as failure:
+        path.release()
+        scene_id.release()
+        base_hash.release()
+        base_doc.release()
+        return Result[DraftDocument, errors.RuntimeError].failure(error = failure)
+    return Result[DraftDocument, errors.RuntimeError].success(value = DraftDocument(
+        path = path,
+        scene_id = scene_id,
+        base_hash = base_hash,
+        base_doc = base_doc,
+        current_doc = current_doc,
+    ))
+
+
+public function load_drafts(
+    root: str,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[DraftStore, errors.RuntimeError]:
+    var path = boba_file_path(root, "drafts.json")
+    defer: path.release()
+    if not fs.exists(path.as_str()):
+        return Result[DraftStore, errors.RuntimeError].success(value = DraftStore.create())
+    var content = fs.read_text(path.as_str()) else as failure:
+        failure.release()
+        return doc_util.fail[DraftStore]("BOBA_IO", "cannot read drafts file")
+    defer: content.release()
+    if content.len() > 8z * 1024z * 1024z:
+        return doc_util.fail[DraftStore]("BOBA_QUOTA", "drafts file exceeds size limit")
+    var parsed = json.parse_json(content.as_str()) else as failure:
+        return Result[DraftStore, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    var keys = array[str, 2]("format", "drafts")
+    match doc_util.check_allowed_keys(ptr_of(parsed), keys.as_span(), "drafts file"):
+        Option.some as issue:
+            return Result[DraftStore, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    var format_value = try doc_util.req_string(ptr_of(parsed), "format", "drafts file")
+    if not format_value.as_str().equal(DRAFTS_FORMAT):
+        format_value.release()
+        return doc_util.fail[DraftStore]("BOBA_FORMAT_VERSION", "unsupported drafts format")
+    format_value.release()
+    var store = DraftStore.create()
+    var completed = false
+    defer:
+        if not completed:
+            store.release()
+    let drafts_field = unsafe: read(ptr_of(parsed)).get_array("drafts") else:
+        return doc_util.fail[DraftStore]("BOBA_DOCUMENT_FIELD", "drafts file requires drafts array")
+    var drafts_array = drafts_field
+    var index: ptr_uint = 0
+    while index < unsafe: read(drafts_array).array_len():
+        let item = unsafe: read(drafts_array).array_get(index) else:
+            break
+        var dkeys = array[str, 7](
+            "id", "owner", "base_revision", "base_schema_fingerprint",
+            "base_runner_fingerprint", "version", "documents",
+        )
+        match doc_util.check_allowed_keys(item, dkeys.as_span(), "draft"):
+            Option.some as issue:
+                return Result[DraftStore, errors.RuntimeError].failure(error = issue.value)
+            Option.none:
+                pass
+        var draft = Draft(
+            id = try doc_util.req_string(item, "id", "draft"),
+            owner = try doc_util.req_string(item, "owner", "draft"),
+            base_revision = try doc_util.req_string(item, "base_revision", "draft"),
+            base_schema_fingerprint = try doc_util.req_string(item, "base_schema_fingerprint", "draft"),
+            base_runner_fingerprint = try doc_util.req_string(item, "base_runner_fingerprint", "draft"),
+            version = try doc_util.opt_int(item, "version", 0),
+            documents = vec.Vec[DraftDocument].create(),
+        )
+        let docs_field = unsafe: read(item).get("documents")
+        if docs_field != null:
+            if not unsafe: read(docs_field).is_array():
+                draft.release()
+                return doc_util.fail[DraftStore]("BOBA_DOCUMENT_TYPE", "draft documents must be an array")
+            var dindex: ptr_uint = 0
+            while dindex < unsafe: read(docs_field).array_len():
+                let dit = unsafe: read(docs_field).array_get(dindex) else:
+                    break
+                var draft_doc = parse_draft_document(dit, registry) else as failure:
+                    draft.release()
+                    return Result[DraftStore, errors.RuntimeError].failure(error = failure)
+                draft.documents.push(draft_doc)
+                dindex += 1
+        store.drafts.push(draft)
+        index += 1
+    completed = true
+    return Result[DraftStore, errors.RuntimeError].success(value = store)
+
+
+public function save_drafts(root: str, store: DraftStore) -> Result[bool, errors.RuntimeError]:
+    let ensure = try ensure_boba_dir(root)
+    let _ = ensure
+    var path = boba_file_path(root, "drafts.json")
+    defer: path.release()
+    var root_obj = json.make_object()
+    defer: root_obj.release()
+    root_obj.set_string("format", store.format.as_str())
+    var arr = json.make_array()
+    var index: ptr_uint = 0
+    while index < store.drafts.len():
+        let item = store.drafts.get(index) else:
+            break
+        arr.push(draft_to_json(unsafe: read(item)))
+        index += 1
+    root_obj.set("drafts", arr)
+    var rendered = json.render_json_pretty(root_obj)
+    defer: rendered.release()
+    rendered.push_byte(10)
+    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+
+
+function recovery_to_json(rec: RecoveryRecord) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("format", rec.format.as_str())
+    obj.set_string("kind", rec.kind.as_str())
+    obj.set_string("target_path", rec.target_path.as_str())
+    obj.set_string("temp_path", rec.temp_path.as_str())
+    obj.set_string("before_hash", rec.before_hash.as_str())
+    obj.set_string("after_hash", rec.after_hash.as_str())
+    obj.set_string("draft_id", rec.draft_id.as_str())
+    obj.set("new_state", state_to_json(rec.new_state))
+    return obj
+
+
+public function save_recovery(root: str, rec: RecoveryRecord) -> Result[bool, errors.RuntimeError]:
+    let ensure = try ensure_boba_dir(root)
+    let _ = ensure
+    var path = boba_file_path(root, "recovery.json")
+    defer: path.release()
+    var payload = recovery_to_json(rec)
+    defer: payload.release()
+    var rendered = json.render_json_pretty(payload)
+    defer: rendered.release()
+    rendered.push_byte(10)
+    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+
+
+public function load_recovery(
+    root: str,
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[Option[RecoveryRecord], errors.RuntimeError]:
+    var path = boba_file_path(root, "recovery.json")
+    defer: path.release()
+    if not fs.exists(path.as_str()):
+        return Result[Option[RecoveryRecord], errors.RuntimeError].success(value = Option[RecoveryRecord].none())
+    var content = fs.read_text(path.as_str()) else as failure:
+        failure.release()
+        return doc_util.fail[Option[RecoveryRecord]]("BOBA_IO", "cannot read recovery record")
+    defer: content.release()
+    var parsed = json.parse_json(content.as_str()) else as failure:
+        return Result[Option[RecoveryRecord], errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    var keys = array[str, 8](
+        "format", "kind", "target_path", "temp_path", "before_hash",
+        "after_hash", "draft_id", "new_state",
+    )
+    match doc_util.check_allowed_keys(ptr_of(parsed), keys.as_span(), "recovery"):
+        Option.some as issue:
+            return Result[Option[RecoveryRecord], errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    let new_state_ptr = unsafe: read(ptr_of(parsed)).get_object("new_state") else:
+        return doc_util.fail[Option[RecoveryRecord]]("BOBA_DOCUMENT_FIELD", "recovery record requires new_state")
+    var new_state = parse_state_json(new_state_ptr, registry) else as failure:
+        return Result[Option[RecoveryRecord], errors.RuntimeError].failure(error = failure)
+    var rec = RecoveryRecord(
+        format = try doc_util.req_string(ptr_of(parsed), "format", "recovery"),
+        kind = try doc_util.req_string(ptr_of(parsed), "kind", "recovery"),
+        target_path = try doc_util.req_string(ptr_of(parsed), "target_path", "recovery"),
+        temp_path = try doc_util.req_string(ptr_of(parsed), "temp_path", "recovery"),
+        before_hash = try doc_util.req_string(ptr_of(parsed), "before_hash", "recovery"),
+        after_hash = try doc_util.req_string(ptr_of(parsed), "after_hash", "recovery"),
+        draft_id = try doc_util.opt_string(ptr_of(parsed), "draft_id", ""),
+        new_state = new_state,
+    )
+    if not rec.format.as_str().equal(RECOVERY_FORMAT):
+        rec.release()
+        return doc_util.fail[Option[RecoveryRecord]]("BOBA_FORMAT_VERSION", "unsupported recovery format")
+    return Result[Option[RecoveryRecord], errors.RuntimeError].success(value = Option[RecoveryRecord].some(value = rec))
+
+
+public function clear_recovery(root: str) -> bool:
+    var path = boba_file_path(root, "recovery.json")
+    defer: path.release()
+    if not fs.exists(path.as_str()):
+        return true
+    match fs.remove(path.as_str()):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure.error.release()
+            return false
+
+
+public function report_path(root: str, report_id: str) -> string.String:
+    var dir = boba_file_path(root, "reports")
+    defer: dir.release()
+    var result = string.String.create()
+    result.append(dir.as_str())
+    result.push_byte(47)
+    result.append(report_id)
+    result.append(".json")
+    return result
+
+
+public function report_dir_path(root: str) -> string.String:
+    return boba_file_path(root, "reports")
+
+
+public function load_idempotency(root: str) -> Result[IdempotencyStore, errors.RuntimeError]:
+    var path = boba_file_path(root, "idempotency.json")
+    defer: path.release()
+    if not fs.exists(path.as_str()):
+        return Result[IdempotencyStore, errors.RuntimeError].success(value = IdempotencyStore.create())
+    var content = fs.read_text(path.as_str()) else as failure:
+        failure.release()
+        return doc_util.fail[IdempotencyStore]("BOBA_IO", "cannot read idempotency store")
+    defer: content.release()
+    var parsed = json.parse_json(content.as_str()) else as failure:
+        return Result[IdempotencyStore, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = failure.code,
+            message = failure.message,
+        ))
+    defer: parsed.release()
+    let keys = array[str, 2]("format", "entries")
+    match doc_util.check_allowed_keys(ptr_of(parsed), keys.as_span(), "idempotency store"):
+        Option.some as issue:
+            return Result[IdempotencyStore, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    var store = IdempotencyStore.create()
+    var completed = false
+    defer:
+        if not completed:
+            store.release()
+    let entries_field = unsafe: read(ptr_of(parsed)).get_array("entries") else:
+        return doc_util.fail[IdempotencyStore]("BOBA_DOCUMENT_FIELD", "idempotency store requires entries array")
+    var entries = entries_field
+    var index: ptr_uint = 0
+    while index < unsafe: read(entries).array_len():
+        let item = unsafe: read(entries).array_get(index) else:
+            break
+        let ekeys = array[str, 3]("scope", "request_hash", "response")
+        match doc_util.check_allowed_keys(item, ekeys.as_span(), "idempotency entry"):
+            Option.some as issue:
+                return Result[IdempotencyStore, errors.RuntimeError].failure(error = issue.value)
+            Option.none:
+                pass
+        let response_ptr = unsafe: read(item).get("response") else:
+            return doc_util.fail[IdempotencyStore]("BOBA_DOCUMENT_FIELD", "idempotency entry requires response")
+        store.entries.push(IdempotencyEntry(
+            scope = try doc_util.req_string(item, "scope", "idempotency entry"),
+            request_hash = try doc_util.req_string(item, "request_hash", "idempotency entry"),
+            response = unsafe: read(response_ptr).clone(),
+        ))
+        index += 1
+    completed = true
+    return Result[IdempotencyStore, errors.RuntimeError].success(value = store)
+
+
+public function save_idempotency(root: str, store: IdempotencyStore) -> Result[bool, errors.RuntimeError]:
+    let ensure = try ensure_boba_dir(root)
+    let _ = ensure
+    var path = boba_file_path(root, "idempotency.json")
+    defer: path.release()
+    var root_obj = json.make_object()
+    defer: root_obj.release()
+    root_obj.set_string("format", store.format.as_str())
+    var entries = json.make_array()
+    var index: ptr_uint = 0
+    while index < store.entries.len():
+        let item = store.entries.get(index) else:
+            break
+        let entry = unsafe: read(item)
+        var obj = json.make_object()
+        obj.set_string("scope", entry.scope.as_str())
+        obj.set_string("request_hash", entry.request_hash.as_str())
+        obj.set("response", entry.response.clone())
+        entries.push(obj)
+        index += 1
+    root_obj.set("entries", entries)
+    var rendered = json.render_json_pretty(root_obj)
+    defer: rendered.release()
+    rendered.push_byte(10)
+    return io_util.write_text_atomic(path.as_str(), rendered.as_str())

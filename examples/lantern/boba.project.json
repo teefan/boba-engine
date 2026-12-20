@@ -1,0 +1,21 @@
+{
+  "adapter_module": "lantern.generated_adapter",
+  "analysis_entry": "src/lantern/schema.mt",
+  "content_roots": [
+    "content"
+  ],
+  "dependencies": [
+    "boba.runtime 0.1.0"
+  ],
+  "descriptor": "schemas/lantern.descriptor.json",
+  "format": "boba.project.v1",
+  "id": "lantern",
+  "name": "Lantern",
+  "runner": {
+    "binary": "build/lantern-runner",
+    "generated_adapter": "src/lantern/generated_adapter.mt",
+    "manifest": "generated/adapter_manifest.json"
+  },
+  "schema_module": "lantern.schema",
+  "startup_scene": "scene.lantern"
+}

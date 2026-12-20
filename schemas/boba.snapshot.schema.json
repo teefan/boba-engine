@@ -1,0 +1,97 @@
+{
+  "$id": "boba.snapshot.v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "boba.snapshot.v1"
+    },
+    "nodes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "items": {
+              "properties": {
+                "fields": {
+                  "type": "object"
+                },
+                "type": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "fields"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "effective_enabled": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transform": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "parent",
+          "enabled",
+          "effective_enabled",
+          "components"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "rng": {
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "type": "string"
+        },
+        "increment": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "algorithm",
+        "state",
+        "increment"
+      ],
+      "type": "object"
+    },
+    "tick": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "format",
+    "tick",
+    "rng",
+    "nodes"
+  ],
+  "title": "Boba logical snapshot",
+  "type": "object"
+}

@@ -1,0 +1,62 @@
+{
+  "format": "boba.scene.v1",
+  "id": "scene.orchard",
+  "nodes": [
+    {
+      "components": [
+        {
+          "fields": {
+            "grid.column": 0,
+            "grid.row": 0
+          },
+          "id": "cell",
+          "type": "orchard.grid_cell"
+        },
+        {
+          "fields": {
+            "basket.capacity": 1,
+            "basket.count": 0
+          },
+          "id": "basket",
+          "type": "orchard.basket"
+        },
+        {
+          "fields": {
+            "progress.apples_remaining": 2,
+            "progress.delivered": 0
+          },
+          "id": "progress",
+          "type": "orchard.delivery_progress"
+        },
+        {
+          "fields": {
+            "input.display_label": "Courier",
+            "input.enabled": true
+          },
+          "id": "input",
+          "type": "orchard.courier_input"
+        }
+      ],
+      "enabled": true,
+      "id": "courier",
+      "name": "Courier",
+      "parent": null
+    },
+    {
+      "components": [
+        {
+          "fields": {
+            "rules.deadline": 4,
+            "rules.quota": 2
+          },
+          "id": "rules",
+          "type": "orchard.rules"
+        }
+      ],
+      "enabled": true,
+      "id": "rules",
+      "name": "Rules",
+      "parent": null
+    }
+  ]
+}

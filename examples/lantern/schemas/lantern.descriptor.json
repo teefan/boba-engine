@@ -1,0 +1,129 @@
+{
+  "actions": [
+    {
+      "description": "Deal 10 damage to the cave beetle.",
+      "id": "strike",
+      "label": "Strike"
+    },
+    {
+      "description": "Deal 15 damage once per encounter.",
+      "id": "heavy_strike",
+      "label": "Heavy Strike"
+    }
+  ],
+  "compiler": {
+    "commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
+    "inspection": "fallback-descriptor",
+    "target": "linux-x86_64",
+    "version": "0.39.1"
+  },
+  "components": [
+    {
+      "custom_validation": true,
+      "description": "Hit points for an encounter actor.",
+      "fields": [
+        {
+          "default": 50,
+          "description": "Current hit points.",
+          "editable": true,
+          "id": "hp.current",
+          "kind": "integer",
+          "label": "Current HP",
+          "max": 100,
+          "min": 0,
+          "name": "current",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "doc": "Current hit points.",
+            "end_column": 17,
+            "end_line": 13,
+            "line": 13,
+            "path": "src/lantern/schema.mt"
+          },
+          "transient": false,
+          "units": "hp"
+        },
+        {
+          "default": 100,
+          "description": "Maximum hit points.",
+          "editable": true,
+          "id": "hp.maximum",
+          "kind": "integer",
+          "label": "Maximum HP",
+          "max": 100,
+          "min": 0,
+          "name": "maximum",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "doc": "Maximum hit points.",
+            "end_column": 17,
+            "end_line": 17,
+            "line": 17,
+            "path": "src/lantern/schema.mt"
+          },
+          "transient": false,
+          "units": "hp"
+        }
+      ],
+      "id": "demo.health",
+      "label": "Health",
+      "name": "Health",
+      "source": {
+        "column": 15,
+        "doc": "Health component used by the encounter.",
+        "end_column": 18,
+        "end_line": 17,
+        "line": 9,
+        "path": "src/lantern/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": false,
+      "description": "Once-per-encounter action state.",
+      "fields": [
+        {
+          "default": true,
+          "description": "Whether Heavy Strike may still be used.",
+          "editable": false,
+          "id": "encounter.heavy_strike_available",
+          "kind": "boolean",
+          "label": "Heavy Strike Available",
+          "name": "heavy_strike_available",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "doc": "Whether Heavy Strike is still available.",
+            "end_column": 33,
+            "end_line": 24,
+            "line": 24,
+            "path": "src/lantern/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "demo.encounter",
+      "label": "Encounter",
+      "name": "Encounter",
+      "source": {
+        "column": 15,
+        "doc": "Encounter-wide state owned by the example game.",
+        "end_column": 33,
+        "end_line": 24,
+        "line": 21,
+        "path": "src/lantern/schema.mt"
+      },
+      "version": 1
+    }
+  ],
+  "format": "boba.descriptor.v1",
+  "generator": {
+    "version": "1"
+  },
+  "project": "lantern"
+}

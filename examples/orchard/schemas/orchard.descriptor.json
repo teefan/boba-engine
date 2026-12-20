@@ -1,0 +1,333 @@
+{
+  "actions": [
+    {
+      "description": "Move one lane cell to the right.",
+      "id": "move_right",
+      "label": "Move Right"
+    },
+    {
+      "description": "Move one lane cell to the left.",
+      "id": "move_left",
+      "label": "Move Left"
+    },
+    {
+      "description": "Collect as many apples as the basket can hold.",
+      "id": "collect",
+      "label": "Collect"
+    },
+    {
+      "description": "Deliver the basket at the depot.",
+      "id": "deliver",
+      "label": "Deliver"
+    }
+  ],
+  "compiler": {
+    "commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
+    "inspection": "fallback-descriptor",
+    "target": "linux-x86_64",
+    "version": "0.39.1"
+  },
+  "components": [
+    {
+      "custom_validation": true,
+      "description": "Integer column and row on the three-cell lane.",
+      "fields": [
+        {
+          "default": 0,
+          "description": "Zero-based lane column.",
+          "editable": false,
+          "id": "grid.column",
+          "kind": "integer",
+          "label": "Column",
+          "max": 2,
+          "min": 0,
+          "name": "column",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 14,
+            "line": 14,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 0,
+          "description": "Zero-based lane row.",
+          "editable": false,
+          "id": "grid.row",
+          "kind": "integer",
+          "label": "Row",
+          "max": 0,
+          "min": 0,
+          "name": "row",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 17,
+            "line": 17,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "orchard.grid_cell",
+      "label": "Grid Cell",
+      "name": "GridCell",
+      "source": {
+        "column": 15,
+        "doc": "Grid cell occupied by a moving entity.",
+        "end_column": 18,
+        "end_line": 11,
+        "line": 11,
+        "path": "src/orchard/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Basket count and capacity on the courier.",
+      "fields": [
+        {
+          "default": 0,
+          "description": "Apples currently in the basket.",
+          "editable": false,
+          "id": "basket.count",
+          "kind": "integer",
+          "label": "Count",
+          "max": 8,
+          "min": 0,
+          "name": "count",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 24,
+            "line": 24,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 1,
+          "description": "Maximum apples the basket can hold.",
+          "editable": true,
+          "id": "basket.capacity",
+          "kind": "integer",
+          "label": "Capacity",
+          "max": 8,
+          "min": 1,
+          "name": "capacity",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 27,
+            "line": 27,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "orchard.basket",
+      "label": "Basket",
+      "name": "Basket",
+      "source": {
+        "column": 15,
+        "doc": "Courier basket state.",
+        "end_column": 18,
+        "end_line": 21,
+        "line": 21,
+        "path": "src/orchard/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Shared quota and deadline definition.",
+      "fields": [
+        {
+          "default": 2,
+          "description": "Apples that must be delivered.",
+          "editable": false,
+          "id": "rules.quota",
+          "kind": "integer",
+          "label": "Quota",
+          "max": 100,
+          "min": 1,
+          "name": "quota",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 34,
+            "line": 34,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 4,
+          "description": "Maximum accepted actions.",
+          "editable": false,
+          "id": "rules.deadline",
+          "kind": "integer",
+          "label": "Deadline",
+          "max": 100,
+          "min": 1,
+          "name": "deadline",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 37,
+            "line": 37,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "orchard.rules",
+      "label": "Orchard Rules",
+      "name": "OrchardRules",
+      "source": {
+        "column": 15,
+        "doc": "Shared immutable orchard definition.",
+        "end_column": 21,
+        "end_line": 31,
+        "line": 31,
+        "path": "src/orchard/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Delivered quantity and remaining apples.",
+      "fields": [
+        {
+          "default": 0,
+          "description": "Apples delivered so far.",
+          "editable": false,
+          "id": "progress.delivered",
+          "kind": "integer",
+          "label": "Delivered",
+          "max": 100,
+          "min": 0,
+          "name": "delivered",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 44,
+            "line": 44,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 2,
+          "description": "Apples left in cell one.",
+          "editable": false,
+          "id": "progress.apples_remaining",
+          "kind": "integer",
+          "label": "Apples Remaining",
+          "max": 100,
+          "min": 0,
+          "name": "apples_remaining",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 47,
+            "line": 47,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "orchard.delivery_progress",
+      "label": "Delivery Progress",
+      "name": "DeliveryProgress",
+      "source": {
+        "column": 15,
+        "doc": "Mutable delivery progress local to one World.",
+        "end_column": 25,
+        "end_line": 41,
+        "line": 41,
+        "path": "src/orchard/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Optional courier input metadata.",
+      "fields": [
+        {
+          "default": "Courier",
+          "description": "Display label for the courier.",
+          "editable": true,
+          "id": "input.display_label",
+          "kind": "text",
+          "label": "Display Label",
+          "name": "display_label",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 53,
+            "line": 53,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": true,
+          "description": "Whether the courier accepts actions.",
+          "editable": true,
+          "id": "input.enabled",
+          "kind": "boolean",
+          "label": "Enabled",
+          "name": "enabled",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 5,
+            "end_column": 20,
+            "end_line": 55,
+            "line": 55,
+            "path": "src/orchard/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "orchard.courier_input",
+      "label": "Courier Input",
+      "name": "CourierInput",
+      "source": {
+        "column": 15,
+        "doc": "Optional interactive input behavior and display metadata.",
+        "end_column": 23,
+        "end_line": 51,
+        "line": 51,
+        "path": "src/orchard/schema.mt"
+      },
+      "version": 1
+    }
+  ],
+  "format": "boba.descriptor.v1",
+  "generator": {
+    "version": "1"
+  },
+  "project": "orchard"
+}
