@@ -275,10 +275,9 @@ public function save_receipts(root: str, store: ReceiptStore) -> Result[bool, er
     let _ = dir
     var tdir = txn_dir(root)
     defer: tdir.release()
-    match fs.create_directories(tdir.as_str()):
+    match io_util.create_directories_durable(tdir.as_str()):
         Result.failure as failure:
-            failure.error.release()
-            return doc_util.fail[bool]("BOBA_IO", "cannot create transaction directory")
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
     var path = receipts_path(root)
@@ -304,7 +303,7 @@ public function save_receipts(root: str, store: ReceiptStore) -> Result[bool, er
     var rendered = json.render_json_pretty(root_obj)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "receipt_sync")
 
 
 public function save_receipt(
@@ -651,13 +650,24 @@ function publish_entries(
                 return doc_util.fail[bool]("BOBA_RECOVERY_CONFLICT", msg.as_str())
             let parent = path_ops.dirname(target_abs.as_str())
             if parent.len > 0:
-                match fs.create_directories(parent):
+                match io_util.create_directories_durable(parent):
                     Result.failure as failure:
-                        var recovery_err = recovery_required_preserve(failure.error.message.as_str())
+                        var detail = string.String.from_str(failure.error.message.as_str())
                         failure.error.release()
+                        var recovery_err = recovery_required_preserve(detail.as_str())
+                        detail.release()
                         return Result[bool, errors.RuntimeError].failure(error = recovery_err)
                     Result.success:
                         pass
+            let rename_injected = io_util.fail_if_injected(
+                "target_rename", entry.path.as_str(),
+            ) else as failure:
+                var detail = string.String.from_str(failure.message.as_str())
+                failure.release()
+                var recovery_err = recovery_required_preserve(detail.as_str())
+                detail.release()
+                return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+            let _ = rename_injected
             match fs.rename(stage_abs.as_str(), target_abs.as_str()):
                 Result.failure as failure:
                     var recovery_err = recovery_required_preserve(failure.error.message.as_str())
@@ -665,7 +675,13 @@ function publish_entries(
                     return Result[bool, errors.RuntimeError].failure(error = recovery_err)
                 Result.success:
                     pass
-            io_util.flush_directory(parent)
+            let flushed_parent = io_util.flush_directory(parent) else as failure:
+                var detail = string.String.from_str(failure.message.as_str())
+                failure.release()
+                var recovery_err = recovery_required_preserve(detail.as_str())
+                detail.release()
+                return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+            let _ = flushed_parent
         else:
             if exists_now:
                 var now_hash = try current_file_hash(target_abs.as_str())
@@ -676,6 +692,15 @@ function publish_entries(
                     msg.append(entry.path.as_str())
                     msg.append("': unexpected content; preserve journal and inspect file")
                     return doc_util.fail[bool]("BOBA_RECOVERY_CONFLICT", msg.as_str())
+                let remove_injected = io_util.fail_if_injected(
+                    "undo_remove", entry.path.as_str(),
+                ) else as failure:
+                    var detail = string.String.from_str(failure.message.as_str())
+                    failure.release()
+                    var recovery_err = recovery_required_preserve(detail.as_str())
+                    detail.release()
+                    return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+                let _ = remove_injected
                 match fs.remove(target_abs.as_str()):
                     Result.failure as failure:
                         var recovery_err = recovery_required_preserve(failure.error.message.as_str())
@@ -683,7 +708,14 @@ function publish_entries(
                         return Result[bool, errors.RuntimeError].failure(error = recovery_err)
                     Result.success:
                         pass
-                io_util.flush_directory(path_ops.dirname(target_abs.as_str()))
+                let remove_parent = path_ops.dirname(target_abs.as_str())
+                let flushed_remove = io_util.flush_directory(remove_parent) else as failure:
+                    var detail = string.String.from_str(failure.message.as_str())
+                    failure.release()
+                    var recovery_err = recovery_required_preserve(detail.as_str())
+                    detail.release()
+                    return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+                let _ = flushed_remove
         var p = point_with_index(point_prefix, entry.index)
         defer: p.release()
         test_point(p.as_str(), crash_code_base + int<-entry.index)
@@ -762,106 +794,139 @@ function remove_draft_locked(
             return Result[bool, errors.RuntimeError].success(value = true)
 
 
-function remove_file_if_exists(abs_path: str) -> void:
-    if fs.exists(abs_path):
-        match fs.remove(abs_path):
-            Result.failure as failure:
-                failure.error.release()
-            Result.success:
-                pass
+function remove_path_checked(abs_path: str, what: str) -> Result[bool, errors.RuntimeError]:
+    if not fs.exists(abs_path):
+        return Result[bool, errors.RuntimeError].success(value = false)
+    match fs.remove(abs_path):
+        Result.success:
+            return Result[bool, errors.RuntimeError].success(value = true)
+        Result.failure as failure:
+            var detail = string.String.from_str(failure.error.message.as_str())
+            failure.error.release()
+            var message = string.String.create()
+            message.append("failed to remove ")
+            message.append(what)
+            message.append(" '")
+            message.append(abs_path)
+            message.append("': ")
+            message.append(detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                code = string.String.from_str("BOBA_IO"), message = message,
+            ))
 
 
-function drop_runtime_error(err: errors.RuntimeError) -> void:
-    var owned = err
-    owned.release()
-
-
-function cleanup_manifest_artifacts(project: ref[project_mod.Project]) -> void:
-    var journal = load_journal(ref_of(project)) else as failure:
-        drop_runtime_error(failure)
-        return
-    defer: journal.release()
-    var index: ptr_uint = 0
-    while index < journal.entries.len():
-        let ep = journal.entries.get(index) else:
-            break
-        let entry = unsafe: read(ep)
-        if entry.stage_before.len > 0:
-            var sp = join_root(project.root.as_str(), entry.stage_before.as_str())
-            remove_file_if_exists(sp.as_str())
-            sp.release()
-        if entry.stage_after.len > 0:
-            var sa = join_root(project.root.as_str(), entry.stage_after.as_str())
-            remove_file_if_exists(sa.as_str())
-            sa.release()
-        index += 1
+function remove_stage_file(
+    project: ref[project_mod.Project],
+    relative_path: str,
+) -> Result[bool, errors.RuntimeError]:
+    if relative_path.len == 0:
+        return Result[bool, errors.RuntimeError].success(value = false)
+    var abs_path = join_root(project.root.as_str(), relative_path)
+    defer: abs_path.release()
+    return remove_path_checked(abs_path.as_str(), "transaction staging file")
 
 
 function cleanup_predecision_stage(
     project: ref[project_mod.Project],
     entries: vec.Vec[JournalEntry],
     transaction_id: str,
-) -> void:
+) -> Result[bool, errors.RuntimeError]:
+    var tdir = txn_dir(project.root.as_str())
+    defer: tdir.release()
+    var mpath = manifest_path(project.root.as_str())
+    defer: mpath.release()
+    # Remove the decision-false manifest first so an interrupted discard cannot
+    # leave a partial journal that blocks the next retry.
+    if fs.exists(mpath.as_str()):
+        let manifest_removed = try remove_path_checked(mpath.as_str(), "pre-decision manifest")
+        let _ = manifest_removed
+        let flushed_txn = try io_util.flush_directory(tdir.as_str())
+        let _ = flushed_txn
+    var index: ptr_uint = 0
+    while index < entries.len():
+        let ep = entries.get(index) else:
+            break
+        let entry = unsafe: read(ep)
+        let removed_before = try remove_stage_file(ref_of(project), entry.stage_before.as_str())
+        let removed_after = try remove_stage_file(ref_of(project), entry.stage_after.as_str())
+        let _ = removed_before
+        let _ = removed_after
+        index += 1
+    var stage_parent = string.String.from_str(tdir.as_str())
+    defer: stage_parent.release()
+    stage_parent.append("/stage")
+    var stage_dir = join_root(stage_parent.as_str(), transaction_id)
+    defer: stage_dir.release()
+    if fs.is_directory(stage_dir.as_str()):
+        let flushed_stage = try io_util.flush_directory(stage_dir.as_str())
+        let _ = flushed_stage
+        let removed_dir = try remove_path_checked(stage_dir.as_str(), "transaction staging directory")
+        let _ = removed_dir
+        if fs.is_directory(stage_parent.as_str()):
+            let flushed_parent = try io_util.flush_directory(stage_parent.as_str())
+            let _ = flushed_parent
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function cleanup_txn_from_entries(
+    project: ref[project_mod.Project],
+    transaction_id: str,
+    entries: vec.Vec[JournalEntry],
+) -> Result[bool, errors.RuntimeError]:
+    var tdir = txn_dir(project.root.as_str())
+    defer: tdir.release()
+    var mpath = manifest_path(project.root.as_str())
+    defer: mpath.release()
+    # Remove transaction-owned staging files first, sync, remove the staging
+    # directory, then remove the manifest last so interrupted cleanup remains
+    # recoverable with the journal still present.
     var index: ptr_uint = 0
     while index < entries.len():
         let ep = entries.get(index) else:
             break
         let entry = unsafe: read(ep)
         if entry.stage_before.len > 0:
-            var sp = join_root(project.root.as_str(), entry.stage_before.as_str())
-            remove_file_if_exists(sp.as_str())
-            sp.release()
+            let removed_before = try remove_stage_file(ref_of(project), entry.stage_before.as_str())
+            let _ = removed_before
         if entry.stage_after.len > 0:
-            var sa = join_root(project.root.as_str(), entry.stage_after.as_str())
-            remove_file_if_exists(sa.as_str())
-            sa.release()
+            let removed_after = try remove_stage_file(ref_of(project), entry.stage_after.as_str())
+            let _ = removed_after
         index += 1
-    var mpath = manifest_path(project.root.as_str())
-    remove_file_if_exists(mpath.as_str())
-    mpath.release()
-    var stage_root = txn_dir(project.root.as_str())
-    defer: stage_root.release()
-    stage_root.push_byte(47)
-    stage_root.append("stage/")
-    stage_root.append(transaction_id)
-    if fs.is_directory(stage_root.as_str()):
-        let _removed = fs.remove(stage_root.as_str())
+    var stage_parent = string.String.from_str(tdir.as_str())
+    defer: stage_parent.release()
+    stage_parent.append("/stage")
+    var stage_dir = join_root(stage_parent.as_str(), transaction_id)
+    defer: stage_dir.release()
+    if fs.is_directory(stage_dir.as_str()):
+        let flushed_stage = try io_util.flush_directory(stage_dir.as_str())
+        let _ = flushed_stage
+        let removed_dir = try remove_path_checked(stage_dir.as_str(), "transaction staging directory")
+        let _ = removed_dir
+        if fs.is_directory(stage_parent.as_str()):
+            let flushed_parent = try io_util.flush_directory(stage_parent.as_str())
+            let _ = flushed_parent
+    var removed_manifest = false
+    if fs.exists(mpath.as_str()):
+        let removed = try remove_path_checked(mpath.as_str(), "transaction manifest")
+        removed_manifest = removed
+        let flushed_txn = try io_util.flush_directory(tdir.as_str())
+        let _ = flushed_txn
+    return Result[bool, errors.RuntimeError].success(value = removed_manifest)
 
 
 function cleanup_txn(project: ref[project_mod.Project], transaction_id: str) -> Result[bool, errors.RuntimeError]:
     # Remove only transaction-owned staging files and manifest; receipts remain.
     var mpath = manifest_path(project.root.as_str())
     defer: mpath.release()
-    var removed_any = false
     if fs.exists(mpath.as_str()):
-        cleanup_manifest_artifacts(ref_of(project))
-        remove_file_if_exists(mpath.as_str())
-        removed_any = true
-    var stage_root = txn_dir(project.root.as_str())
-    defer: stage_root.release()
-    stage_root.push_byte(47)
-    stage_root.append("stage/")
-    stage_root.append(transaction_id)
-    if fs.is_directory(stage_root.as_str()):
-        match fs.list_entries(stage_root.as_str()):
-            Result.success as entries_payload:
-                var entries = entries_payload.value
-                defer: entries.release()
-                var index: ptr_uint = 0
-                while index < entries.len():
-                    let name_opt = entries.get(index)
-                    match name_opt:
-                        Option.some as name_payload:
-                            var item_path = join_root(stage_root.as_str(), name_payload.value)
-                            remove_file_if_exists(item_path.as_str())
-                            item_path.release()
-                        Option.none:
-                            break
-                    index += 1
-            Result.failure as failure:
-                failure.error.release()
-        let _removed_dir = fs.remove(stage_root.as_str())
-    return Result[bool, errors.RuntimeError].success(value = removed_any)
+        var loaded = load_journal(ref_of(project)) else as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure)
+        defer: loaded.release()
+        return cleanup_txn_from_entries(ref_of(project), transaction_id, loaded.entries)
+    var empty_entries = vec.Vec[JournalEntry].create()
+    defer: empty_entries.release()
+    return cleanup_txn_from_entries(ref_of(project), transaction_id, empty_entries)
 
 
 public function stage_and_publish(
@@ -879,13 +944,22 @@ public function stage_and_publish(
     var entries = vec.Vec[JournalEntry].create()
     var completed = false
     var decision_durable = false
+    var preserve_evidence = false
     defer:
+        if not decision_durable and not preserve_evidence:
+            let cleanup_res = cleanup_predecision_stage(ref_of(project), entries, transaction_id)
+            match cleanup_res:
+                Result.failure as cleanup_failure:
+                    cleanup_failure.error.release()
+                Result.success:
+                    pass
         if not completed:
             release_journal_entries(ref_of(entries))
-        if not decision_durable:
-            cleanup_predecision_stage(ref_of(project), entries, transaction_id)
     var tdir = txn_dir(project.root.as_str())
     defer: tdir.release()
+    var stage_parent = string.String.from_str(tdir.as_str())
+    defer: stage_parent.release()
+    stage_parent.append("/stage")
     var stage_dir_rel = string.String.create()
     defer: stage_dir_rel.release()
     stage_dir_rel.append(".boba/txn/stage/")
@@ -925,12 +999,14 @@ public function stage_and_publish(
     var precheck = verify_destinations(ref_of(project), entries) else as failure:
         return Result[bool, errors.RuntimeError].failure(error = failure)
     let _ = precheck
-    match fs.create_directories(stage_dir.as_str()):
+    match io_util.create_directories_durable(stage_dir.as_str()):
         Result.failure as failure:
-            failure.error.release()
-            return doc_util.fail[bool]("BOBA_IO", "cannot create staging directory")
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
+    let stage_injected = io_util.fail_if_injected("stage_write", transaction_id) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    let _ = stage_injected
     index = 0
     while index < entries_arg.len():
         let ep = entries_arg.get(index) else:
@@ -980,7 +1056,16 @@ public function stage_and_publish(
                 Result.failure as failure:
                     return Result[bool, errors.RuntimeError].failure(error = failure.error)
         index += 1
-    io_util.flush_directory(stage_dir.as_str())
+    let stage_sync_injected = io_util.fail_if_injected("stage_sync", stage_dir.as_str()) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    let _ = stage_sync_injected
+    let flushed_stage = io_util.flush_directory(stage_dir.as_str()) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    let _ = flushed_stage
+    if fs.is_directory(stage_parent.as_str()):
+        let flushed_stage_parent = io_util.flush_directory(stage_parent.as_str()) else as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure)
+        let _ = flushed_stage_parent
     var new_revision = string.String.from_str(new_state.revision.as_str())
     defer: new_revision.release()
     var stage_manifest = journal_to_json(
@@ -1004,16 +1089,31 @@ public function stage_and_publish(
     var rendered_decision = json.render_json_pretty(stage_manifest)
     defer: rendered_decision.release()
     rendered_decision.push_byte(10)
-    match io_util.write_text_atomic(mpath.as_str(), rendered_decision.as_str()):
+    match io_util.write_text_atomic_with_sync_point(
+        mpath.as_str(), rendered_decision.as_str(), "decision_sync",
+    ):
         Result.failure as failure:
+            if failure.error.code.as_str().equal(io_util.ATOMIC_POST_RENAME_CODE):
+                preserve_evidence = true
+                var detail = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                var recovery_err = recovery_required_preserve(detail.as_str())
+                detail.release()
+                return Result[bool, errors.RuntimeError].failure(error = recovery_err)
             return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
-    io_util.flush_directory(tdir.as_str())
     decision_durable = true
     test_point("txn_after_decision", 91)
     let published = try publish_entries(ref_of(project), entries, "txn_after_publish_", 92)
     let _ = published
+    let state_injected = io_util.fail_if_injected("state_publish", "state publication") else as failure:
+        var detail = string.String.from_str(failure.message.as_str())
+        failure.release()
+        var recovery_err = recovery_required_preserve(detail.as_str())
+        detail.release()
+        return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+    let _ = state_injected
     var state_saved_res = state_mod.save_state(project.root.as_str(), new_state)
     match state_saved_res:
         Result.success:
@@ -1033,6 +1133,13 @@ public function stage_and_publish(
                 failure.error.release()
                 return Result[bool, errors.RuntimeError].failure(error = recovery_err)
     test_point("txn_after_draft_remove", 141)
+    let receipt_injected = io_util.fail_if_injected("receipt_publish", "receipt publication") else as failure:
+        var detail = string.String.from_str(failure.message.as_str())
+        failure.release()
+        var recovery_err = recovery_required_preserve(detail.as_str())
+        detail.release()
+        return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+    let _ = receipt_injected
     var receipt_res = save_receipt(
         project.root.as_str(), receipt_scope, transaction_id, kind, request_hash, receipt_response,
     )
@@ -1674,7 +1781,9 @@ public function recover_journal_locked(
     let _ = preflight_ok
     if not journal.decision:
         # Process died before durable decision: no authored file was replaced.
-        let cleaned = try cleanup_txn(ref_of(project), journal.transaction_id.as_str())
+        let cleaned = try cleanup_predecision_stage(
+            ref_of(project), journal.entries, journal.transaction_id.as_str(),
+        )
         let _ = cleaned
         return Result[bool, errors.RuntimeError].success(value = true)
     let published = try publish_entries(
@@ -1682,6 +1791,13 @@ public function recover_journal_locked(
     )
     let _ = published
     test_point("txn_recovery_after_publish", 190)
+    let rec_state_injected = io_util.fail_if_injected("state_publish", "recovery state publication") else as failure:
+        var detail = string.String.from_str(failure.message.as_str())
+        failure.release()
+        var recovery_err = recovery_required_preserve(detail.as_str())
+        detail.release()
+        return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+    let _ = rec_state_injected
     var state_saved_res = state_mod.save_state(project.root.as_str(), journal.new_state)
     match state_saved_res:
         Result.success:
@@ -1700,6 +1816,13 @@ public function recover_journal_locked(
                 var recovery_err = recovery_required_preserve(failure.error.message.as_str())
                 failure.error.release()
                 return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+    let rec_receipt_injected = io_util.fail_if_injected("receipt_publish", "recovery receipt publication") else as failure:
+        var detail = string.String.from_str(failure.message.as_str())
+        failure.release()
+        var recovery_err = recovery_required_preserve(detail.as_str())
+        detail.release()
+        return Result[bool, errors.RuntimeError].failure(error = recovery_err)
+    let _ = rec_receipt_injected
     var receipt_res = save_receipt(
         project.root.as_str(), journal.receipt_scope.as_str(), journal.transaction_id.as_str(),
         journal.kind.as_str(), journal.request_hash.as_str(), journal.response,

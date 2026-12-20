@@ -329,12 +329,11 @@ function boba_file_path(root: str, name: str) -> string.String:
 public function ensure_boba_dir(root: str) -> Result[bool, errors.RuntimeError]:
     var dir = boba_dir_path(root)
     defer: dir.release()
-    match fs.create_directories(dir.as_str()):
+    match io_util.create_directories_durable(dir.as_str()):
         Result.success:
             return Result[bool, errors.RuntimeError].success(value = true)
         Result.failure as failure:
-            failure.error.release()
-            return doc_util.fail[bool]("BOBA_IO", "cannot create .boba directory")
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
 
 
 public function recovery_pending(root: str) -> bool:
@@ -725,7 +724,7 @@ public function save_state(root: str, state: ProjectState) -> Result[bool, error
     var rendered = json.render_json_pretty(payload)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "state_sync")
 
 
 public function clone_scene_document(
@@ -1076,7 +1075,7 @@ public function save_drafts(root: str, store: DraftStore) -> Result[bool, errors
     var rendered = json.render_json_pretty(root_obj)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "draft_sync")
 
 
 function recovery_to_json(rec: RecoveryRecord) -> json.JsonValue:
@@ -1102,7 +1101,7 @@ public function save_recovery(root: str, rec: RecoveryRecord) -> Result[bool, er
     var rendered = json.render_json_pretty(payload)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "recovery_sync")
 
 
 public function load_recovery(
@@ -1152,16 +1151,40 @@ public function load_recovery(
     return Result[Option[RecoveryRecord], errors.RuntimeError].success(value = Option[RecoveryRecord].some(value = rec))
 
 
-public function clear_recovery(root: str) -> bool:
+public function clear_recovery_checked(root: str) -> Result[bool, errors.RuntimeError]:
     var path = boba_file_path(root, "recovery.json")
     defer: path.release()
     if not fs.exists(path.as_str()):
-        return true
+        return Result[bool, errors.RuntimeError].success(value = true)
     match fs.remove(path.as_str()):
+        Result.success:
+            pass
+        Result.failure as failure:
+            var message = string.String.create()
+            message.append("failed to remove recovery record '")
+            message.append(path.as_str())
+            message.append("': ")
+            message.append(failure.error.message.as_str())
+            failure.error.release()
+            return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                code = string.String.from_str("BOBA_IO"), message = message,
+            ))
+    var dir = boba_dir_path(root)
+    defer: dir.release()
+    match io_util.flush_directory(dir.as_str()):
+        Result.failure as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
+        Result.success:
+            pass
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+public function clear_recovery(root: str) -> bool:
+    match clear_recovery_checked(root):
         Result.success:
             return true
         Result.failure as failure:
-            failure.error.release()
+            failure.release()
             return false
 
 
@@ -1255,4 +1278,4 @@ public function save_idempotency(root: str, store: IdempotencyStore) -> Result[b
     var rendered = json.render_json_pretty(root_obj)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic(path.as_str(), rendered.as_str())
+    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "idempotency_sync")

@@ -2162,6 +2162,197 @@ def case_journal_preflight_before_recovery_writes():
     finally:
         shutil.rmtree(template_ws, ignore_errors=True)
 
+def no_journal_leftovers(project):
+    require(not (project / ".boba/txn/manifest.json").exists(), "journal manifest left behind")
+    stage_files = []
+    stage_dir = project / ".boba/txn/stage"
+    if stage_dir.exists():
+        stage_files = [str(p.relative_to(project)) for p in stage_dir.rglob("*") if p.is_file()]
+    require(not stage_files, f"staging files left behind: {stage_files}")
+    require(not list(project.rglob("*.tmp.*")), "temp files left behind")
+
+
+def assert_receipt_saved(project, scope):
+    receipts_path = project / ".boba/txn/receipts.json"
+    require(receipts_path.exists(), "transaction receipts file missing")
+    receipts = json.loads(receipts_path.read_text())
+    require(any(e["scope"] == scope for e in receipts["entries"]), f"receipt scope missing: {scope}")
+
+
+def case_io_fault_injection_and_recovery():
+    expected_content = capture_reference_content("m431-io-ref-")
+    predecision_points = [
+        ("stage_write", "BOBA_IO", 1),
+        ("stage_sync", "BOBA_IO", 1),
+    ]
+    postdecision_points = [
+        ("decision_sync", "BOBA_RECOVERY_REQUIRED", 3),
+        ("target_rename", "BOBA_RECOVERY_REQUIRED", 3),
+        ("state_publish", "BOBA_RECOVERY_REQUIRED", 3),
+        ("state_sync", "BOBA_RECOVERY_REQUIRED", 3),
+        ("receipt_publish", "BOBA_RECOVERY_REQUIRED", 3),
+        ("receipt_sync", "BOBA_RECOVERY_REQUIRED", 3),
+    ]
+    for point, expected_code, expected_rc in predecision_points + postdecision_points:
+        ws, project = fresh_workshop(f"m431-io-{point}-")
+        try:
+            draft = prepare_multi_commit(project)
+            baseline_content = content_snapshot(project)
+            state_before = (project / ".boba/state.json").read_bytes() if (project / ".boba/state.json").exists() else b""
+            drafts_before = (project / ".boba/drafts.json").read_bytes()
+            payload = {
+                "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft,
+                "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": f"io-key-{point}",
+            }
+            proc = raw_request(project, payload, {"BOBA_TEST_IO_FAIL_POINT": point})
+            require(proc.returncode == expected_rc, f"{point}: expected rc {expected_rc}, got {proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}")
+            fail_resp = json.loads(proc.stdout)
+            require(not fail_resp.get("ok") and code_of(fail_resp) == expected_code,
+                    f"{point}: expected failure code {expected_code}, got {fail_resp}")
+            manifest = project / ".boba/txn/manifest.json"
+            if point in ("stage_write", "stage_sync"):
+                require(not manifest.exists(), f"{point}: pre-decision failure left manifest")
+                no_journal_leftovers(project)
+                require((project / ".boba/drafts.json").read_bytes() == drafts_before, f"{point}: draft changed before decision failure")
+                if state_before:
+                    require((project / ".boba/state.json").read_bytes() == state_before, f"{point}: state changed before decision failure")
+                assert_content_snapshot(project, baseline_content, f"{point} predecision files")
+                rc, retry = request(project, "draft.commit", transaction=draft, expected_revision="r1",
+                                    expected_draft_version=1, idempotency_key=f"io-key-{point}-retry")
+                require(rc == 0 and retry.get("ok") and retry["revision"] == "r2", f"{point}: retry after clear failed: {retry}")
+                assert_content_snapshot(project, expected_content, f"{point} retry files")
+                state = history_state(project)
+                require(state["revision"] == "r2" and len(state["history"]) == 1, f"{point}: retry state mismatch")
+                no_journal_leftovers(project)
+            else:
+                require(manifest.exists(), f"{point}: post-decision failure removed manifest")
+                manifest_obj = json.loads(manifest.read_text())
+                require(manifest_obj.get("decision") is True, f"{point}: decision flag not durable true")
+                stage_files = [p for p in (project / ".boba/txn/stage").rglob("*") if p.is_file()]
+                require(stage_files, f"{point}: post-decision failure erased staging")
+                if point == "decision_sync":
+                    assert_content_snapshot(project, baseline_content, f"{point} files before recovery")
+                    state_now = history_state(project)
+                    require(state_now["revision"] == "r1" and len(state_now["history"]) == 0,
+                            f"{point}: decision sync failure published state early")
+                # Restart/next request clears the fault and rolls recovery forward.
+                rc, recovered = request(project, "project.summary")
+                require(rc == 0 and recovered.get("ok") and recovered["revision"] == "r2",
+                        f"{point}: restart recovery failed: {recovered}")
+                assert_content_snapshot(project, expected_content, f"{point} recovered files")
+                state = history_state(project)
+                require(state["revision"] == "r2" and len(state["history"]) == 1,
+                        f"{point}: recovered history mismatch: {state}")
+                drafts = json.loads((project / ".boba/drafts.json").read_text())
+                require(drafts["drafts"] == [], f"{point}: committed draft not removed")
+                no_journal_leftovers(project)
+                assert_receipt_saved(project, manifest_obj["receipt_scope"])
+                # Keyed retry after recovery returns the same accepted result.
+                rc, retried = request(project, "draft.commit", transaction=draft, expected_revision="r1",
+                                     expected_draft_version=1, idempotency_key=f"io-key-{point}")
+                require(rc == 0 and retried.get("ok") and retried["revision"] == "r2",
+                        f"{point}: keyed retry after recovery failed: {retried}")
+                require(len(history_state(project)["history"]) == 1, f"{point}: keyed retry duplicated history")
+        finally:
+            shutil.rmtree(ws, ignore_errors=True)
+    print(f"ok   - injected I/O faults ({len(predecision_points)} pre-decision, {len(postdecision_points)} post-decision) preserve evidence and recover on retry")
+
+    # Undo removal fault: undo of a created variant fails at removal, preserves
+    # the journal, and the next request converges to the original bytes.
+    ws_u, project_u = fresh_workshop("m431-io-undo-remove-")
+    try:
+        original = content_snapshot(project_u)
+        commit_multi_a(project_u, "r1")
+        a_content = content_snapshot(project_u)
+        undo_payload = {
+            "protocol": "boba.v1", "id": "undo", "op": "history.undo",
+            "expected_revision": "r2", "idempotency_key": "io-undo-key",
+        }
+        proc = raw_request(project_u, undo_payload, {"BOBA_TEST_IO_FAIL_POINT": "undo_remove"})
+        require(proc.returncode == 3, f"undo_remove: expected rc 3, got {proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        fail = json.loads(proc.stdout)
+        require(not fail.get("ok") and code_of(fail) == "BOBA_RECOVERY_REQUIRED", f"undo_remove failure mismatch: {fail}")
+        require((project_u / "content/resources/apprentice.resource.json").exists(), "undo_remove failure removed file before recovery")
+        require(history_state(project_u)["revision"] == "r2", "undo_remove failure advanced state")
+        manifest = project_u / ".boba/txn/manifest.json"
+        require(manifest.exists(), "undo_remove failure lost manifest")
+        scope = json.loads(manifest.read_text())["receipt_scope"]
+        rc, recovered = request(project_u, "project.summary")
+        require(rc == 0 and recovered.get("ok") and recovered["revision"] == "r3", f"undo_remove recovery failed: {recovered}")
+        assert_content_snapshot(project_u, original, "undo_remove recovered files")
+        state = history_state(project_u)
+        require(state["revision"] == "r3" and len(state["history"]) == 2 and state.get("redo_stack") == ["r2"],
+                f"undo_remove recovered state mismatch: {state}")
+        no_journal_leftovers(project_u)
+        assert_receipt_saved(project_u, scope)
+        rc, undo_retry = raw_request(project_u, undo_payload), None
+        proc_retry = raw_request(project_u, undo_payload)
+        require(proc_retry.returncode == 0, f"undo_remove keyed retry failed: rc={proc_retry.returncode} out={proc_retry.stdout!r}")
+        retry_data = json.loads(proc_retry.stdout)
+        require(retry_data.get("ok") and retry_data["revision"] == "r3" and len(history_state(project_u)["history"]) == 2,
+                f"undo_remove keyed retry re-ran or duplicated history: {retry_data}")
+        assert_content_snapshot(project_u, original, "undo_remove keyed retry files")
+        rc, redo = request(project_u, "history.redo", expected_revision="r3")
+        require(rc == 0 and redo.get("ok") and redo["revision"] == "r4", f"redo after undo_remove recovery failed: {redo}")
+        assert_content_snapshot(project_u, a_content, "undo_remove redo files")
+    finally:
+        shutil.rmtree(ws_u, ignore_errors=True)
+
+    # Faults during recovery itself: restart retries converge without duplicate history.
+    ws_r, project_r = prepare_pending_after_decision("m431-io-recovery-fault-", key="io-recovery-key")
+    try:
+        manifest = project_r / ".boba/txn/manifest.json"
+        manifest_obj = json.loads(manifest.read_text())
+        rc, failed = request(project_r, "project.summary", extra_env={"BOBA_TEST_IO_FAIL_POINT": "target_rename"})
+        require(rc == 3 and code_of(failed) == "BOBA_RECOVERY_REQUIRED", f"recovery target_rename fault mismatch: rc={rc} {failed}")
+        require(manifest.exists(), "recovery target_rename fault lost manifest")
+        require(history_state(project_r)["revision"] == "r1", "recovery target_rename fault saved state")
+        rc, failed2 = request(project_r, "project.summary", extra_env={"BOBA_TEST_IO_FAIL_POINT": "state_publish"})
+        require(rc == 3 and code_of(failed2) == "BOBA_RECOVERY_REQUIRED", f"recovery state_publish fault mismatch: rc={rc} {failed2}")
+        require(manifest.exists(), "recovery state_publish fault lost manifest")
+        require(history_state(project_r)["revision"] == "r1", "recovery state_publish fault saved state")
+        rc, failed3 = request(project_r, "project.summary", extra_env={"BOBA_TEST_IO_FAIL_POINT": "receipt_publish"})
+        require(rc == 3 and code_of(failed3) == "BOBA_RECOVERY_REQUIRED", f"recovery receipt_publish fault mismatch: rc={rc} {failed3}")
+        require(manifest.exists(), "recovery receipt_publish fault lost manifest")
+        require(history_state(project_r)["revision"] == "r2", "recovery receipt_publish fault did not persist state")
+        rc, recovered = request(project_r, "project.summary")
+        require(rc == 0 and recovered.get("ok") and recovered["revision"] == "r2", f"recovery after clearing faults failed: {recovered}")
+        state = history_state(project_r)
+        require(state["revision"] == "r2" and len(state["history"]) == 1, "recovery fault retry duplicated history")
+        no_journal_leftovers(project_r)
+        assert_receipt_saved(project_r, manifest_obj["receipt_scope"])
+        assert_content_matches(project_r, expected_content)
+    finally:
+        shutil.rmtree(ws_r, ignore_errors=True)
+
+    # Legacy single-document publication reports post-rename sync failures honestly.
+    ws_l, project_l = fresh_workshop("m431-io-legacy-single-")
+    try:
+        draft_l = begin(project_l, "r1")["transaction"]
+        rc, edited_l = request(project_l, "property.set", {
+            "scene": "scene.workshop_b", "node": "station", "component": "station",
+            "field": "station.enabled", "value": False,
+        }, transaction=draft_l, expected_revision="r1", expected_draft_version=0)
+        require(rc == 0 and edited_l.get("ok"), f"legacy single edit failed: {edited_l}")
+        proc_l = raw_request(project_l, {
+            "protocol": "boba.v1", "id": "sl", "op": "draft.commit", "transaction": draft_l,
+            "expected_revision": "r1", "expected_draft_version": 1,
+        }, {"BOBA_TEST_IO_FAIL_POINT": "state_sync"})
+        require(proc_l.returncode == 3, f"legacy single state_sync expected rc 3, got {proc_l.returncode} out={proc_l.stdout!r} err={proc_l.stderr!r}")
+        resp_l = json.loads(proc_l.stdout)
+        require(not resp_l.get("ok") and code_of(resp_l) == "BOBA_RECOVERY_REQUIRED", f"legacy single sync failure mismatch: {resp_l}")
+        require((project_l / ".boba/recovery.json").exists(), "legacy single sync failure erased recovery evidence")
+        rc, rec_l = request(project_l, "project.summary")
+        require(rc == 0 and rec_l.get("ok") and rec_l["revision"] == "r2", f"legacy single recovery after sync fault failed: {rec_l}")
+        require(not (project_l / ".boba/recovery.json").exists(), "legacy single recovery did not clear recovery record")
+        content_l = json.loads((project_l / "content/scenes/workshop_b.scene.json").read_text())
+        station = [c for c in content_l["nodes"][0]["components"] if c["id"] == "station"][0]
+        require(station["fields"]["station.enabled"] is False, "legacy single retry did not preserve edited value")
+        require(len(history_state(project_l)["history"]) == 1, "legacy single recovery duplicated history")
+    finally:
+        shutil.rmtree(ws_l, ignore_errors=True)
+    print("ok   - undo removal, recovery-time faults and legacy publication sync failure recover on retry")
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_workshop_atomic_story()
@@ -2172,6 +2363,7 @@ def main():
     case_undo_redo_history_and_external_edits()
     case_mixed_history_chronology_and_legacy()
     case_journal_preflight_before_recovery_writes()
+    case_io_fault_injection_and_recovery()
     case_reader_race_crash_recovery_and_io_failures()
     print("m43 transaction cases OK")
     return 0

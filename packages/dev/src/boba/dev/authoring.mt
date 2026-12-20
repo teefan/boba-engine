@@ -1312,6 +1312,18 @@ function crash_if_requested(point: str) -> void:
             pass
 
 
+function authoring_recovery_required(operation: str, detail: str) -> errors.RuntimeError:
+    var message = string.String.create()
+    message.append("recovery required: ")
+    message.append(operation)
+    message.append("; recovery evidence preserved: ")
+    message.append(detail)
+    return errors.RuntimeError(
+        code = string.String.from_str("BOBA_RECOVERY_REQUIRED"),
+        message = message,
+    )
+
+
 function cleanup_temp_file(path_value: str) -> void:
     match fs.remove(path_value):
         Result.failure as cleanup_failure:
@@ -1358,43 +1370,90 @@ function publish_document(
     match io_util.write_text_durable(temp_path.as_str(), new_content):
         Result.failure as failure:
             cleanup_temp_file(temp_path.as_str())
-            let _ = state_mod.clear_recovery(project.root.as_str())
+            let cleared = state_mod.clear_recovery_checked(project.root.as_str())
+            match cleared:
+                Result.failure as clear_failure:
+                    clear_failure.error.release()
+                Result.success:
+                    pass
             return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
     crash_if_requested("after_temp_write")
     match fs.rename(temp_path.as_str(), target_abs.as_str()):
         Result.failure as failure:
+            var detail = string.String.from_str(failure.error.message.as_str())
             failure.error.release()
             cleanup_temp_file(temp_path.as_str())
-            let _ = state_mod.clear_recovery(project.root.as_str())
-            return doc_util.fail[bool]("BOBA_IO", "atomic rename failed")
+            let cleared = state_mod.clear_recovery_checked(project.root.as_str())
+            match cleared:
+                Result.failure as clear_failure:
+                    clear_failure.error.release()
+                Result.success:
+                    pass
+            var message = string.String.create()
+            message.append("atomic rename failed for '")
+            message.append(target_abs.as_str())
+            message.append("': ")
+            message.append(detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                code = string.String.from_str("BOBA_IO"), message = message,
+            ))
         Result.success:
             pass
-    io_util.flush_directory(directory)
+    match io_util.flush_directory(directory):
+        Result.failure as failure:
+            var detail = string.String.from_str(failure.error.message.as_str())
+            failure.error.release()
+            var err = authoring_recovery_required("directory sync failed after document rename", detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = err)
+        Result.success:
+            pass
     crash_if_requested("after_rename")
     match state_mod.save_state(project.root.as_str(), new_state):
         Result.failure as failure:
-            return Result[bool, errors.RuntimeError].failure(error = failure.error)
+            var detail = string.String.from_str(failure.error.message.as_str())
+            failure.error.release()
+            var err = authoring_recovery_required("state save failed after document publication", detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = err)
         Result.success:
             pass
     crash_if_requested("after_state_save")
     if draft_id.len > 0:
         var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
-            return Result[bool, errors.RuntimeError].failure(error = failure)
+            var detail = string.String.from_str(failure.message.as_str())
+            failure.release()
+            var err = authoring_recovery_required("draft load failed during commit cleanup", detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = err)
         defer: drafts.release()
         match drafts.find_draft(draft_id):
             Option.some as idx:
                 remove_draft_at(ref_of(drafts), idx.value)
                 match state_mod.save_drafts(project.root.as_str(), drafts):
                     Result.failure as failure:
-                        return Result[bool, errors.RuntimeError].failure(error = failure.error)
+                        var detail = string.String.from_str(failure.error.message.as_str())
+                        failure.error.release()
+                        var err = authoring_recovery_required("draft removal failed during commit cleanup", detail.as_str())
+                        detail.release()
+                        return Result[bool, errors.RuntimeError].failure(error = err)
                     Result.success:
                         pass
             Option.none:
                 pass
     crash_if_requested("after_draft_remove")
-    let _ = state_mod.clear_recovery(project.root.as_str())
+    match state_mod.clear_recovery_checked(project.root.as_str()):
+        Result.failure as failure:
+            var detail = string.String.from_str(failure.error.message.as_str())
+            failure.error.release()
+            var err = authoring_recovery_required("recovery record cleanup failed", detail.as_str())
+            detail.release()
+            return Result[bool, errors.RuntimeError].failure(error = err)
+        Result.success:
+            pass
     return Result[bool, errors.RuntimeError].success(value = true)
 
 
@@ -2484,34 +2543,85 @@ function recover_old_if_needed_locked(project: ref[project_mod.Project]) -> Resu
             var current_hash_value = current_hash
             defer: current_hash_value.release()
             if current_hash_value.as_str().equal(rec.after_hash.as_str()):
-                let saved = try state_mod.save_state(project.root.as_str(), rec.new_state)
-                let _ = saved
+                match state_mod.save_state(project.root.as_str(), rec.new_state):
+                    Result.success:
+                        pass
+                    Result.failure as failure:
+                        var err = authoring_recovery_required(
+                            "legacy recovery state save failed", failure.error.message.as_str(),
+                        )
+                        failure.error.release()
+                        return Result[bool, errors.RuntimeError].failure(error = err)
                 if rec.draft_id.len > 0:
-                    var drafts = try state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema))
+                    var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
+                        var err = authoring_recovery_required(
+                            "legacy recovery draft load failed", failure.message.as_str(),
+                        )
+                        failure.release()
+                        return Result[bool, errors.RuntimeError].failure(error = err)
                     defer: drafts.release()
                     match drafts.find_draft(rec.draft_id.as_str()):
                         Option.some as idx:
                             remove_draft_at(ref_of(drafts), idx.value)
-                            let saved_drafts = try state_mod.save_drafts(project.root.as_str(), drafts)
-                            let _ = saved_drafts
+                            match state_mod.save_drafts(project.root.as_str(), drafts):
+                                Result.success:
+                                    pass
+                                Result.failure as failure:
+                                    var err = authoring_recovery_required(
+                                        "legacy recovery draft removal failed", failure.error.message.as_str(),
+                                    )
+                                    failure.error.release()
+                                    return Result[bool, errors.RuntimeError].failure(error = err)
                         Option.none:
                             pass
                 if rec.temp_path.len > 0 and fs.exists(rec.temp_path.as_str()):
                     match fs.remove(rec.temp_path.as_str()):
                         Result.failure as failure:
+                            var detail = string.String.from_str(failure.error.message.as_str())
                             failure.error.release()
+                            var err = authoring_recovery_required(
+                                "legacy recovery temp cleanup failed", detail.as_str(),
+                            )
+                            detail.release()
+                            return Result[bool, errors.RuntimeError].failure(error = err)
                         Result.success:
                             pass
-                let _ = state_mod.clear_recovery(project.root.as_str())
+                match state_mod.clear_recovery_checked(project.root.as_str()):
+                    Result.failure as failure:
+                        var detail = string.String.from_str(failure.error.message.as_str())
+                        failure.error.release()
+                        var err = authoring_recovery_required(
+                            "legacy recovery record cleanup failed", detail.as_str(),
+                        )
+                        detail.release()
+                        return Result[bool, errors.RuntimeError].failure(error = err)
+                    Result.success:
+                        pass
                 return Result[bool, errors.RuntimeError].success(value = true)
             if current_hash_value.as_str().equal(rec.before_hash.as_str()):
                 if rec.temp_path.len > 0 and fs.exists(rec.temp_path.as_str()):
                     match fs.remove(rec.temp_path.as_str()):
                         Result.failure as failure:
+                            var detail = string.String.from_str(failure.error.message.as_str())
                             failure.error.release()
+                            var err = authoring_recovery_required(
+                                "legacy recovery temp cleanup failed", detail.as_str(),
+                            )
+                            detail.release()
+                            return Result[bool, errors.RuntimeError].failure(error = err)
                         Result.success:
                             pass
-                let _ = state_mod.clear_recovery(project.root.as_str())
+                match state_mod.clear_recovery_checked(project.root.as_str()):
+                    Result.failure as failure:
+                        var detail = string.String.from_str(failure.error.message.as_str())
+                        failure.error.release()
+                        var err = authoring_recovery_required(
+                            "legacy recovery record cleanup failed", detail.as_str(),
+                        )
+                        detail.release()
+                        return Result[bool, errors.RuntimeError].failure(error = err)
+                    Result.success:
+                        pass
                 return Result[bool, errors.RuntimeError].success(value = true)
             return doc_util.fail[bool]("BOBA_RECOVERY_CONFLICT", "recovery target matches neither old nor new content")
 
