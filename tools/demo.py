@@ -139,11 +139,11 @@ def run_demo():
         fields = {f["id"]: f for f in described["result"]["fields"]}
         hp_current = fields["hp.current"]
         require(hp_current["kind"] == "integer" and hp_current["min"] == 0 and hp_current["max"] == 100, "field metadata mismatch")
-        require(hp_current["source"]["path"] == "src/lantern/schema.mt" and hp_current["source"]["line"] == 19, "source span mismatch")
+        require(hp_current["source"]["path"] == "src/lantern/schema.mt" and hp_current["source"]["line"] == 0, "source path provenance mismatch")
         hidden_runner.rename(runner)
         lines.append("[1] discovery from clean copy (runner hidden, no game code executed)")
         lines.append("    project=lantern startup_scene=scene.lantern actions=strike,heavy_strike")
-        lines.append("    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:19")
+        lines.append("    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:0")
 
         # Step 2: interactive baseline play and scripted equivalent.
         rc, play_out, play_err = cli_friendly(

@@ -21,6 +21,13 @@ vendored seed `vendor/bootstrap/linux-x86_64/mtc` (which reports `mtc 0.39.1`).
 No global include path into a compiler checkout is required; the compiler's
 standard library resolves automatically.
 
+`scripts/check-toolchain.sh` supports both supported compiler layouts:
+installed toolchains (`<root>/bin/mtc` with `<root>/std`) and vendored
+bootstrap checkouts (`.../vendor/bootstrap/<platform>/mtc` with `<checkout>/std`
+at an ancestor). It searches ancestor directories for `std/`, then compiles and
+runs a minimal program importing `std.string` and `std.vec` to verify actual
+standard-library resolution before reporting the resolved `std` root.
+
 ## Observed compiler surfaces
 
 - `mtc --help` lists commands including `check`, `build`, `run`, `test`,

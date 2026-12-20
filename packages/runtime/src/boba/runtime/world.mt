@@ -84,21 +84,56 @@ struct ComponentColumn:
     field_count: ptr_uint
 
 
+struct DeferredDestroy:
+    key: EntityKey
+    id: string.String
+
+
+struct DeferredSpawn:
+    key: EntityKey
+    id: string.String
+
+
 struct DeferredSet:
     key: EntityKey
+    entity_id: string.String
     component_id: string.String
     field_id: string.String
     value: value_mod.FieldValue
 
 
+public struct DeferredOperation:
+    operation: string.String
+    status: string.String
+    code: string.String
+    message: string.String
+    entity: string.String
+    component: string.String
+    field: string.String
+
+
+public struct DeferredFlushReport:
+    applied: ptr_uint
+    rejected: ptr_uint
+    skipped: ptr_uint
+    operations: vec.Vec[DeferredOperation]
+
+
+public struct BehaviorUpdateReport:
+    updated: ptr_uint
+    flushed: DeferredFlushReport
+
+
 struct DeferredComponentChange:
     key: EntityKey
+    entity_id: string.String
     component_id: string.String
     adding: bool
 
 
 struct DeferredTransformChange:
     key: EntityKey
+    entity_id: string.String
     present: bool
     transform: transform_mod.Transform2D
 
@@ -221,8 +256,8 @@ public struct World:
     trace: events.TraceLog
     domain_events: events.DomainEventQueue
     query_depth: int
-    deferred_spawns: vec.Vec[EntityKey]
-    deferred_destroys: vec.Vec[EntityKey]
+    deferred_spawns: vec.Vec[DeferredSpawn]
+    deferred_destroys: vec.Vec[DeferredDestroy]
     deferred_components: vec.Vec[DeferredComponentChange]
     deferred_transforms: vec.Vec[DeferredTransformChange]
     deferred_sets: vec.Vec[DeferredSet]
@@ -273,16 +308,60 @@ function long_text(input: long) -> string.String:
     return text
 
 
+extending DeferredDestroy:
+    public editable function release() -> void:
+        this.id.release()
+
+
+extending DeferredSpawn:
+    public editable function release() -> void:
+        this.id.release()
+
+
 extending DeferredSet:
     public editable function release() -> void:
+        this.entity_id.release()
         this.component_id.release()
         this.field_id.release()
         this.value.release()
 
 
+extending DeferredOperation:
+    public editable function release() -> void:
+        this.operation.release()
+        this.status.release()
+        this.code.release()
+        this.message.release()
+        this.entity.release()
+        this.component.release()
+        this.field.release()
+
+
+extending DeferredFlushReport:
+    public editable function release() -> void:
+        var index: ptr_uint = 0
+        while index < this.operations.len():
+            let item = this.operations.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.operations.release()
+
+
+extending BehaviorUpdateReport:
+    public editable function release() -> void:
+        this.flushed.release()
+
+
 extending DeferredComponentChange:
     public editable function release() -> void:
+        this.entity_id.release()
         this.component_id.release()
+
+
+extending DeferredTransformChange:
+    public editable function release() -> void:
+        this.entity_id.release()
 
 
 extending NodeRow:
@@ -386,6 +465,27 @@ function sort_handles_by_id(world: ref[World], handles: ref[vec.Vec[NodeHandle]]
         width = width + width
 
 
+function push_deferred_operation(
+    report: ref[DeferredFlushReport],
+    operation: str,
+    status: str,
+    code: str,
+    message: str,
+    entity: str,
+    component: str,
+    field: str,
+) -> void:
+    report.operations.push(DeferredOperation(
+        operation = string.String.from_str(operation),
+        status = string.String.from_str(status),
+        code = string.String.from_str(code),
+        message = string.String.from_str(message),
+        entity = string.String.from_str(entity),
+        component = string.String.from_str(component),
+        field = string.String.from_str(field),
+    ))
+
+
 extending World:
     public static function create(schema_ptr: ptr[schema_mod.SchemaRegistry]) -> World:
         return World(
@@ -404,8 +504,8 @@ extending World:
             trace = events.TraceLog.create(events.DEFAULT_TRACE_CAPACITY),
             domain_events = events.DomainEventQueue.create(1024z),
             query_depth = 0,
-            deferred_spawns = vec.Vec[EntityKey].create(),
-            deferred_destroys = vec.Vec[EntityKey].create(),
+            deferred_spawns = vec.Vec[DeferredSpawn].create(),
+            deferred_destroys = vec.Vec[DeferredDestroy].create(),
             deferred_components = vec.Vec[DeferredComponentChange].create(),
             deferred_transforms = vec.Vec[DeferredTransformChange].create(),
             deferred_sets = vec.Vec[DeferredSet].create(),
@@ -442,7 +542,19 @@ extending World:
         this.behaviors.release()
         this.trace.release()
         this.domain_events.release()
+        var dsindex: ptr_uint = 0
+        while dsindex < this.deferred_spawns.len():
+            let item = this.deferred_spawns.get(dsindex) else:
+                break
+            unsafe: read(item).release()
+            dsindex += 1
         this.deferred_spawns.release()
+        var ddindex: ptr_uint = 0
+        while ddindex < this.deferred_destroys.len():
+            let item = this.deferred_destroys.get(ddindex) else:
+                break
+            unsafe: read(item).release()
+            ddindex += 1
         this.deferred_destroys.release()
         var ccindex: ptr_uint = 0
         while ccindex < this.deferred_components.len():
@@ -451,6 +563,12 @@ extending World:
             unsafe: read(item).release()
             ccindex += 1
         this.deferred_components.release()
+        var ctindex: ptr_uint = 0
+        while ctindex < this.deferred_transforms.len():
+            let item = this.deferred_transforms.get(ctindex) else:
+                break
+            unsafe: read(item).release()
+            ctindex += 1
         this.deferred_transforms.release()
         var sindex: ptr_uint = 0
         while sindex < this.deferred_sets.len():
@@ -640,7 +758,10 @@ extending World:
             )
         let _ = this.node_ids.set(unsafe: read(inserted_row).id.as_str(), key.index)
         if this.query_depth > 0:
-            this.deferred_spawns.push(key)
+            this.deferred_spawns.push(DeferredSpawn(
+                key = key,
+                id = string.String.from_str(scene_id),
+            ))
         else:
             this.run_spawn_lifecycle(handle)
         return Result[NodeHandle, errors.RuntimeError].success(value = handle)
@@ -1043,8 +1164,10 @@ extending World:
                 error = errors.make_runtime_error("BOBA_STALE_HANDLE", "node handle is stale or foreign"),
             )
         if this.query_depth > 0:
+            let entity_id = this.deferred_entity_label(handle)
             this.deferred_transforms.push(DeferredTransformChange(
                 key = key_of(handle),
+                entity_id = entity_id,
                 present = true,
                 transform = local_value,
             ))
@@ -1059,8 +1182,10 @@ extending World:
         if not this.transforms.has(handle.index):
             return false
         if this.query_depth > 0:
+            let entity_id = this.deferred_entity_label(handle)
             this.deferred_transforms.push(DeferredTransformChange(
                 key = key_of(handle),
+                entity_id = entity_id,
                 present = false,
                 transform = transform_mod.transform_identity(),
             ))
@@ -1300,8 +1425,10 @@ extending World:
             index += 1
         if this.query_depth > 0:
             bag.release()
+            let entity_id = this.deferred_entity_label(handle)
             this.deferred_components.push(DeferredComponentChange(
                 key = key_of(handle),
+                entity_id = entity_id,
                 component_id = string.String.from_str(component_id),
                 adding = true,
             ))
@@ -1325,8 +1452,10 @@ extending World:
         if this.query_depth > 0:
             if not this.has_component(handle, component_id):
                 return false
+            let entity_id = this.deferred_entity_label(handle)
             this.deferred_components.push(DeferredComponentChange(
                 key = key_of(handle),
+                entity_id = entity_id,
                 component_id = string.String.from_str(component_id),
                 adding = false,
             ))
@@ -1454,8 +1583,10 @@ extending World:
             Option.none:
                 pass
         if this.query_depth > 0:
+            let entity_id = this.deferred_entity_label(handle)
             this.deferred_sets.push(DeferredSet(
                 key = key_of(handle),
+                entity_id = entity_id,
                 component_id = string.String.from_str(component_id),
                 field_id = string.String.from_str(field_id),
                 value = new_value.clone(),
@@ -1597,9 +1728,17 @@ extending World:
         if this.query_depth > 0:
             this.query_depth -= 1
 
-    public editable function update_behavior() -> ptr_uint:
+    public editable function update_behavior_report() -> BehaviorUpdateReport:
         if this.query_depth > 0:
-            return 0
+            return BehaviorUpdateReport(
+                updated = 0,
+                flushed = DeferredFlushReport(
+                    applied = 0,
+                    rejected = 0,
+                    skipped = 0,
+                    operations = vec.Vec[DeferredOperation].create(),
+                ),
+            )
         this.begin_query()
         var handles = this.live_handles()
         sort_handles_by_id(ref_of(this), ref_of(handles))
@@ -1615,41 +1754,91 @@ extending World:
             index += 1
         handles.release()
         this.end_query()
-        let flushed = this.flush_deferred()
-        let _ = flushed
+        var flushed = this.flush_deferred_report()
+        return BehaviorUpdateReport(updated = updated, flushed = flushed)
+
+    public editable function update_behavior() -> ptr_uint:
+        var report = this.update_behavior_report()
+        let updated = report.updated
+        report.release()
         return updated
 
-    public editable function flush_deferred() -> ptr_uint:
+    function deferred_entity_label(handle: NodeHandle) -> string.String:
+        match this.node_id(handle):
+            Option.some as id_value:
+                return string.String.from_str(id_value.value)
+            Option.none:
+                var label = string.String.create()
+                label.push_byte(35)
+                fmt.append_ptr_uint(ref_of(label), ptr_uint<-handle.index)
+                label.push_byte(58)
+                fmt.append_ptr_uint(ref_of(label), ptr_uint<-handle.generation)
+                return label
+
+    public editable function flush_deferred_report() -> DeferredFlushReport:
+        var report = DeferredFlushReport(
+            applied = 0,
+            rejected = 0,
+            skipped = 0,
+            operations = vec.Vec[DeferredOperation].create(),
+        )
         if this.query_depth > 0:
-            return 0
-        var processed: ptr_uint = 0
+            return report
         var destroy_index: ptr_uint = 0
         while destroy_index < this.deferred_destroys.len():
             let item = this.deferred_destroys.get(destroy_index) else:
                 break
-            let key = unsafe: read(item)
-            let handle = make_handle(this.token, key)
+            let deferred_destroy = unsafe: read(item)
+            let handle = make_handle(this.token, deferred_destroy.key)
+            var entity = string.String.from_str(deferred_destroy.id.as_str())
             if this.handle_resolves(handle):
                 this.destroy_subtree_now(handle)
-                processed += 1
+                report.applied += 1
+                push_deferred_operation(
+                    ref_of(report), "destroy", "applied", "", "",
+                    entity.as_str(), "", "",
+                )
+            else:
+                report.skipped += 1
+                push_deferred_operation(
+                    ref_of(report), "destroy", "skipped", "BOBA_ENTITY_DESTROYED",
+                    "entity was destroyed before deferred operation",
+                    entity.as_str(), "", "",
+                )
+            entity.release()
+            unsafe: read(item).release()
             destroy_index += 1
         this.deferred_destroys.release()
-        this.deferred_destroys = vec.Vec[EntityKey].create()
+        this.deferred_destroys = vec.Vec[DeferredDestroy].create()
 
         var spawn_index: ptr_uint = 0
         while spawn_index < this.deferred_spawns.len():
             let item = this.deferred_spawns.get(spawn_index) else:
                 break
-            let key = unsafe: read(item)
-            let handle = make_handle(this.token, key)
+            let deferred_spawn = unsafe: read(item)
+            let handle = make_handle(this.token, deferred_spawn.key)
+            var entity = string.String.from_str(deferred_spawn.id.as_str())
             let row = this.row_ptr(handle)
-            if row != null:
+            if row != null and this.handle_resolves(handle) and not unsafe: read(row).pending_destroy:
                 unsafe: read(row).pending_spawn = false
                 this.run_spawn_lifecycle(handle)
-                processed += 1
+                report.applied += 1
+                push_deferred_operation(
+                    ref_of(report), "spawn", "applied", "", "",
+                    entity.as_str(), "", "",
+                )
+            else:
+                report.skipped += 1
+                push_deferred_operation(
+                    ref_of(report), "spawn", "skipped", "BOBA_ENTITY_DESTROYED",
+                    "entity was destroyed before deferred operation",
+                    entity.as_str(), "", "",
+                )
+            entity.release()
+            unsafe: read(item).release()
             spawn_index += 1
         this.deferred_spawns.release()
-        this.deferred_spawns = vec.Vec[EntityKey].create()
+        this.deferred_spawns = vec.Vec[DeferredSpawn].create()
 
         var comp_index: ptr_uint = 0
         while comp_index < this.deferred_components.len():
@@ -1657,16 +1846,46 @@ extending World:
                 break
             let change = unsafe: read(item)
             let handle = make_handle(this.token, change.key)
-            if this.is_alive(handle):
-                if change.adding:
-                    match this.add_component(handle, change.component_id.as_str()):
-                        Result.failure as failure:
-                            failure.error.release()
-                        Result.success:
-                            processed += 1
+            var entity = string.String.from_str(change.entity_id.as_str())
+            let operation_name = if change.adding: "component_add" else: "component_remove"
+            if not this.is_alive(handle):
+                report.skipped += 1
+                push_deferred_operation(
+                    ref_of(report), operation_name, "skipped", "BOBA_ENTITY_DESTROYED",
+                    "entity was destroyed before deferred operation",
+                    entity.as_str(), change.component_id.as_str(), "",
+                )
+            else if change.adding:
+                match this.add_component(handle, change.component_id.as_str()):
+                    Result.failure as failure:
+                        report.rejected += 1
+                        push_deferred_operation(
+                            ref_of(report), operation_name, "rejected",
+                            failure.error.code.as_str(), failure.error.message.as_str(),
+                            entity.as_str(), change.component_id.as_str(), "",
+                        )
+                        failure.error.release()
+                    Result.success:
+                        report.applied += 1
+                        push_deferred_operation(
+                            ref_of(report), operation_name, "applied", "", "",
+                            entity.as_str(), change.component_id.as_str(), "",
+                        )
+            else:
+                if this.remove_component(handle, change.component_id.as_str()):
+                    report.applied += 1
+                    push_deferred_operation(
+                        ref_of(report), operation_name, "applied", "", "",
+                        entity.as_str(), change.component_id.as_str(), "",
+                    )
                 else:
-                    if this.remove_component(handle, change.component_id.as_str()):
-                        processed += 1
+                    report.skipped += 1
+                    push_deferred_operation(
+                        ref_of(report), operation_name, "skipped", "BOBA_NO_CHANGE",
+                        "component was already absent when deferred removal flushed",
+                        entity.as_str(), change.component_id.as_str(), "",
+                    )
+            entity.release()
             unsafe: read(item).release()
             comp_index += 1
         this.deferred_components.release()
@@ -1678,17 +1897,48 @@ extending World:
                 break
             let change = unsafe: read(item)
             let handle = make_handle(this.token, change.key)
-            if this.is_alive(handle):
-                if change.present:
-                    let result = this.set_local_transform(handle, change.transform)
-                    match result:
-                        Result.failure as failure:
-                            failure.error.release()
-                        Result.success:
-                            processed += 1
+            var entity = string.String.from_str(change.entity_id.as_str())
+            let operation_name = if change.present: "transform_set" else: "transform_remove"
+            if not this.is_alive(handle):
+                report.skipped += 1
+                push_deferred_operation(
+                    ref_of(report), operation_name, "skipped", "BOBA_ENTITY_DESTROYED",
+                    "entity was destroyed before deferred operation",
+                    entity.as_str(), "", "",
+                )
+            else if change.present:
+                let result = this.set_local_transform(handle, change.transform)
+                match result:
+                    Result.failure as failure:
+                        report.rejected += 1
+                        push_deferred_operation(
+                            ref_of(report), operation_name, "rejected",
+                            failure.error.code.as_str(), failure.error.message.as_str(),
+                            entity.as_str(), "", "",
+                        )
+                        failure.error.release()
+                    Result.success:
+                        report.applied += 1
+                        push_deferred_operation(
+                            ref_of(report), operation_name, "applied", "", "",
+                            entity.as_str(), "", "",
+                        )
+            else:
+                if this.remove_local_transform(handle):
+                    report.applied += 1
+                    push_deferred_operation(
+                        ref_of(report), operation_name, "applied", "", "",
+                        entity.as_str(), "", "",
+                    )
                 else:
-                    if this.remove_local_transform(handle):
-                        processed += 1
+                    report.skipped += 1
+                    push_deferred_operation(
+                        ref_of(report), operation_name, "skipped", "BOBA_NO_CHANGE",
+                        "transform was already absent when deferred removal flushed",
+                        entity.as_str(), "", "",
+                    )
+            entity.release()
+            unsafe: read(item).release()
             transform_index += 1
         this.deferred_transforms.release()
         this.deferred_transforms = vec.Vec[DeferredTransformChange].create()
@@ -1699,7 +1949,15 @@ extending World:
                 break
             let deferred = unsafe: read(item)
             let handle = make_handle(this.token, deferred.key)
-            if this.is_alive(handle):
+            var entity = string.String.from_str(deferred.entity_id.as_str())
+            if not this.is_alive(handle):
+                report.skipped += 1
+                push_deferred_operation(
+                    ref_of(report), "field_set", "skipped", "BOBA_ENTITY_DESTROYED",
+                    "entity was destroyed before deferred operation",
+                    entity.as_str(), deferred.component_id.as_str(), deferred.field_id.as_str(),
+                )
+            else:
                 let result = this.apply_field_value_locked(
                     handle,
                     deferred.component_id.as_str(),
@@ -1708,15 +1966,31 @@ extending World:
                 )
                 match result:
                     Result.failure as failure:
+                        report.rejected += 1
+                        push_deferred_operation(
+                            ref_of(report), "field_set", "rejected",
+                            failure.error.code.as_str(), failure.error.message.as_str(),
+                            entity.as_str(), deferred.component_id.as_str(), deferred.field_id.as_str(),
+                        )
                         failure.error.release()
                     Result.success:
-                        pass
-                processed += 1
+                        report.applied += 1
+                        push_deferred_operation(
+                            ref_of(report), "field_set", "applied", "", "",
+                            entity.as_str(), deferred.component_id.as_str(), deferred.field_id.as_str(),
+                        )
+            entity.release()
             unsafe: read(item).release()
             set_index += 1
         this.deferred_sets.release()
         this.deferred_sets = vec.Vec[DeferredSet].create()
-        return processed
+        return report
+
+    public editable function flush_deferred() -> ptr_uint:
+        var report = this.flush_deferred_report()
+        let applied = report.applied
+        report.release()
+        return applied
 
     public editable function destroy_node(handle: NodeHandle) -> Result[bool, errors.RuntimeError]:
         if not this.handle_resolves(handle):
@@ -1731,7 +2005,11 @@ extending World:
             return Result[bool, errors.RuntimeError].success(value = false)
         if this.query_depth > 0:
             unsafe: read(row).pending_destroy = true
-            this.deferred_destroys.push(key_of(handle))
+            let entity_id = this.deferred_entity_label(handle)
+            this.deferred_destroys.push(DeferredDestroy(
+                key = key_of(handle),
+                id = entity_id,
+            ))
             return Result[bool, errors.RuntimeError].success(value = true)
         this.destroy_subtree_now(handle)
         return Result[bool, errors.RuntimeError].success(value = true)

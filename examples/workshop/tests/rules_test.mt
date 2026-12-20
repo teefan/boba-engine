@@ -1,8 +1,11 @@
 import std.fs as fs
+import std.string as string
 
+import boba.runtime.events as events_mod
 import boba.runtime.json as json
 import boba.runtime.schema as schema_mod
 import boba.runtime.scene as scene_mod
+import boba.runtime.value as value_mod
 import boba.runtime.world as world_mod
 import workshop.generated_adapter as adapter
 import workshop.rules as rules
@@ -234,3 +237,140 @@ function test_workshop_snapshot_restore_preserves_progress() -> void:
     var report = rules.validate_world(ref_of(restored))
     defer: report.release()
     expect(report.valid)
+
+
+function snapshot_text(w: ref[world_mod.World]) -> string.String:
+    var snapshot = w.snapshot()
+    defer: snapshot.release()
+    var root = world_mod.snapshot_to_json(snapshot)
+    defer: root.release()
+    return json.render_json(root)
+
+function events_text(w: ref[world_mod.World]) -> string.String:
+    var root = events_mod.trace_log_to_json(w.trace)
+    defer: root.release()
+    return json.render_json(root)
+
+function set_int(w: ref[world_mod.World], component_id: str, field_id: str, number: long) -> void:
+    let node = w.find_node("station") else:
+        expect(false, "station missing")
+        return
+    var item = value_mod.field_int(number)
+    defer: item.release()
+    match w.set_field_value(node, component_id, field_id, item):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "set_int failed")
+
+function set_bool(w: ref[world_mod.World], component_id: str, field_id: str, flag: bool) -> void:
+    let node = w.find_node("station") else:
+        expect(false, "station missing")
+        return
+    var item = value_mod.field_bool(flag)
+    defer: item.release()
+    match w.set_field_value(node, component_id, field_id, item):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "set_bool failed")
+
+function legal_contains(w: ref[world_mod.World], action_id: str) -> bool:
+    var legal = rules.legal_action_ids(ref_of(w))
+    defer:
+        var release_index: ptr_uint = 0
+        while release_index < legal.len():
+            let item = legal.get(release_index) else:
+                break
+            unsafe: read(item).release()
+            release_index += 1
+        legal.release()
+    var index: ptr_uint = 0
+    while index < legal.len():
+        let item = legal.get(index) else:
+            break
+        if unsafe: read(item).as_str().equal(action_id):
+            return true
+        index += 1
+    return false
+
+function expect_rejected_unchanged(w: ref[world_mod.World], action_id: str, expected_code: str) -> void:
+    var before_state = snapshot_text(ref_of(w))
+    defer: before_state.release()
+    var before_events = events_text(ref_of(w))
+    defer: before_events.release()
+    let before_tick = w.tick
+    var outcome = apply_step(ref_of(w), action_id)
+    expect(not outcome.accepted)
+    expect_eq(outcome.code.as_str(), expected_code)
+    outcome.release()
+    expect_eq(w.tick, before_tick)
+    var after_state = snapshot_text(ref_of(w))
+    defer: after_state.release()
+    var after_events = events_text(ref_of(w))
+    defer: after_events.release()
+    expect_eq(after_state.as_str(), before_state.as_str())
+    expect_eq(after_events.as_str(), before_events.as_str())
+    expect(not legal_contains(ref_of(w), action_id))
+
+@[test]
+function test_workshop_legal_action_conditions_and_atomic_rejection() -> void:
+    var registry = load_registry()
+    defer: registry.release()
+    var doc = load_scene("examples/workshop/content/scenes/workshop.scene.json", ptr_of(registry))
+    defer: doc.release()
+    var w = make_world(ptr_of(registry), ptr_of(doc))
+    defer: w.release()
+    # Initial idle state.
+    expect_eq(rules.outcome_for(ref_of(w)), "idle")
+    expect(legal_contains(ref_of(w), "AddMaterial"))
+    expect(not legal_contains(ref_of(w), "StartCraft"))
+    expect(not legal_contains(ref_of(w), "AdvanceTick"))
+    expect(not legal_contains(ref_of(w), "CancelCraft"))
+    expect_rejected_unchanged(ref_of(w), "StartCraft", "BOBA_INSUFFICIENT_MATERIALS")
+    expect_rejected_unchanged(ref_of(w), "AdvanceTick", "BOBA_IDLE")
+    expect_rejected_unchanged(ref_of(w), "CancelCraft", "BOBA_IDLE")
+    # AddMaterial at capacity.
+    set_int(ref_of(w), "workshop.inventory", "inventory.wood", 99)
+    expect(not legal_contains(ref_of(w), "AddMaterial"))
+    expect(legal_contains(ref_of(w), "StartCraft"))
+    expect_rejected_unchanged(ref_of(w), "AddMaterial", "BOBA_MATERIAL_CAP")
+    # Full production queue.
+    var full_doc = load_scene("examples/workshop/content/scenes/workshop.scene.json", ptr_of(registry))
+    defer: full_doc.release()
+    var full = make_world(ptr_of(registry), ptr_of(full_doc))
+    defer: full.release()
+    set_int(ref_of(full), "workshop.inventory", "inventory.wood", 4)
+    set_bool(ref_of(full), "workshop.production_queue", "queue.active", true)
+    set_int(ref_of(full), "workshop.production_queue", "queue.pending", 10)
+    set_int(ref_of(full), "workshop.production_queue", "queue.remaining_ticks", 2)
+    expect(not legal_contains(ref_of(full), "StartCraft"))
+    expect(legal_contains(ref_of(full), "AdvanceTick"))
+    expect(legal_contains(ref_of(full), "CancelCraft"))
+    expect_rejected_unchanged(ref_of(full), "StartCraft", "BOBA_QUEUE_FULL")
+    # AdvanceTick that would complete production past output capacity.
+    var cap_doc = load_scene("examples/workshop/content/scenes/workshop.scene.json", ptr_of(registry))
+    defer: cap_doc.release()
+    var cap = make_world(ptr_of(registry), ptr_of(cap_doc))
+    defer: cap.release()
+    set_bool(ref_of(cap), "workshop.production_queue", "queue.active", true)
+    set_int(ref_of(cap), "workshop.production_queue", "queue.remaining_ticks", 1)
+    set_int(ref_of(cap), "workshop.inventory", "inventory.planks", 99)
+    expect(not legal_contains(ref_of(cap), "AdvanceTick"))
+    expect(legal_contains(ref_of(cap), "CancelCraft"))
+    expect_rejected_unchanged(ref_of(cap), "AdvanceTick", "BOBA_OUTPUT_CAP")
+    # Disabled station rejects every advertised/known action.
+    var disabled_doc = load_scene("examples/workshop/content/scenes/workshop_disabled_active.scene.json", ptr_of(registry))
+    defer: disabled_doc.release()
+    var disabled = make_world(ptr_of(registry), ptr_of(disabled_doc))
+    defer: disabled.release()
+    expect_eq(rules.outcome_for(ref_of(disabled)), "disabled")
+    expect(not legal_contains(ref_of(disabled), "AddMaterial"))
+    expect(not legal_contains(ref_of(disabled), "StartCraft"))
+    expect(not legal_contains(ref_of(disabled), "AdvanceTick"))
+    expect(not legal_contains(ref_of(disabled), "CancelCraft"))
+    expect_rejected_unchanged(ref_of(disabled), "AddMaterial", "BOBA_STATION_DISABLED")
+    expect_rejected_unchanged(ref_of(disabled), "AdvanceTick", "BOBA_STATION_DISABLED")
+    expect_rejected_unchanged(ref_of(disabled), "CancelCraft", "BOBA_STATION_DISABLED")

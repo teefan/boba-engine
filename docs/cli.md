@@ -90,9 +90,10 @@ Projects must declare `metadata_source` in `boba.project.json`:
 
 `project.summary` includes `metadata_source`, `descriptor`, and a `metadata`
 object with `{source, legacy_fixture_mode, inspection_blocked, detail,
-analysis_entry, analysis_sha256, descriptor, descriptor_sha256}`. Its schema
-summary includes components (IDs/names/labels/descriptions/version/field IDs)
-and actions.
+analysis_entry, analysis_sha256, implementation_fingerprint, descriptor,
+descriptor_sha256}` and fingerprints `{schema, runner, dependencies,
+implementation}`. Its schema summary includes components
+(IDs/names/labels/descriptions/version/field IDs) and actions.
 
 `project.check` reports:
 

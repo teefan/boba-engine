@@ -154,17 +154,24 @@ def main():
             require(rc == 0 and scenario["ok"] and scenario["result"]["passed"],
                     f"clean scenario failed for {project_name}: {scenario}")
 
-        # 6. Game-specific source changes do not require rebuilding the generic CLI.
+        # 6. Game-specific source changes invalidate generated runner identity without
+        # changing the schema or rebuilding the generic CLI.
         workshop_rules = copy_root / "examples/workshop/src/workshop/rules.mt"
         workshop_rules.write_text(workshop_rules.read_text() + "\n## local game-specific source change\n")
+        rc, stale = cli_request(boba, copy_root / "examples/workshop", "scenario.run", {"scenario": "scenario.workshop_baseline"})
+        require(rc != 0 and not stale["ok"], "game-source change accepted stale runner identity")
+        stale_code = (stale.get("diagnostics") or [{}])[0].get("code")
+        require(stale_code == "BOBA_RUNNER_MISMATCH", f"stale game-source diagnostic mismatch: {stale}")
+        gen6 = run([str(boba), "generate", "--project", "examples/workshop"], copy_root)
+        require(gen6.returncode == 0, f"workshop regenerate after game-source change failed: {gen6.stderr}")
         proc = run(
             [str(MTC_BIN), "build", "examples/workshop", "--no-cache", "-o", "examples/workshop/build/workshop-runner"],
             copy_root,
         )
         require(proc.returncode == 0, f"workshop runner rebuild failed: {proc.stderr}")
-        require(sha(boba) == cli_hash, "generic CLI binary changed after game-specific source change")
         rc, scenario = cli_request(boba, copy_root / "examples/workshop", "scenario.run", {"scenario": "scenario.workshop_baseline"})
-        require(rc == 0 and scenario["ok"] and scenario["result"]["passed"], "workshop scenario failed after runner rebuild")
+        require(rc == 0 and scenario["ok"] and scenario["result"]["passed"], "workshop scenario failed after game-only rebuild")
+        require(sha(boba) == cli_hash, "generic CLI binary changed after game-specific source change")
 
         # 7. Metadata-only change invalidates generated output; regeneration restores consistency.
         lantern_project = copy_root / "examples/lantern"

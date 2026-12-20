@@ -24,6 +24,16 @@ public struct ValidationReport:
     message: string.String
 
 
+struct ActionPlan:
+    accepted: bool
+    code: string.String
+    message: string.String
+    update_inventory: bool
+    inventory: game_schema.Inventory
+    update_queue: bool
+    queue: game_schema.ProductionQueue
+
+
 extending ActionOutcome:
     public editable function release() -> void:
         this.code.release()
@@ -31,6 +41,12 @@ extending ActionOutcome:
 
 
 extending ValidationReport:
+    public editable function release() -> void:
+        this.code.release()
+        this.message.release()
+
+
+extending ActionPlan:
     public editable function release() -> void:
         this.code.release()
         this.message.release()
@@ -53,6 +69,18 @@ function accept() -> ActionOutcome:
         accepted = true,
         code = string.String.create(),
         message = string.String.create(),
+    )
+
+
+function reject_plan(code: str, message: str) -> ActionPlan:
+    return ActionPlan(
+        accepted = false,
+        code = string.String.from_str(code),
+        message = string.String.from_str(message),
+        update_inventory = false,
+        inventory = game_schema.Inventory(wood = 0, planks = 0),
+        update_queue = false,
+        queue = game_schema.ProductionQueue(active = false, pending = 0, remaining_ticks = 0),
     )
 
 
@@ -96,6 +124,34 @@ function queue_state(world: ref[world_mod.World], node: world_mod.NodeHandle) ->
             return Option[game_schema.ProductionQueue].none()
 
 
+function validate_inventory_value(
+    value: game_schema.Inventory,
+    failure_text: ref[string.String],
+) -> bool:
+    match adapter.validate_inventory(value):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure_text.clear()
+            failure_text.append(failure.error.as_str())
+            failure.error.release()
+            return false
+
+
+function validate_queue_value(
+    value: game_schema.ProductionQueue,
+    failure_text: ref[string.String],
+) -> bool:
+    match adapter.validate_production_queue(value):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure_text.clear()
+            failure_text.append(failure.error.as_str())
+            failure.error.release()
+            return false
+
+
 public function outcome_for(world: ref[world_mod.World]) -> str:
     let node = station_for(world) else:
         return "invalid"
@@ -110,26 +166,155 @@ public function outcome_for(world: ref[world_mod.World]) -> str:
     return "idle"
 
 
+function plan_action(world: ref[world_mod.World], action_id: str) -> ActionPlan:
+    let node = station_for(world) else:
+        return reject_plan("BOBA_MISSING_TARGET", "station node missing")
+    let station = station_state(world, node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "Station component missing")
+    let inventory = inventory_state(world, node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "Inventory component missing")
+    let recipe = recipe_state(world, node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "Recipe component missing")
+    let queue = queue_state(world, node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "ProductionQueue component missing")
+    var failure_text = string.String.create()
+    defer: failure_text.release()
+    if action_id.equal("AddMaterial"):
+        if not station.enabled:
+            return reject_plan("BOBA_STATION_DISABLED", "the station is disabled")
+        if inventory.wood >= 99:
+            return reject_plan("BOBA_MATERIAL_CAP", "wood storage is full")
+        let proposed_inventory = game_schema.Inventory(
+            wood = inventory.wood + 1,
+            planks = inventory.planks,
+        )
+        if not validate_inventory_value(proposed_inventory, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_inventory = true,
+            inventory = proposed_inventory,
+            update_queue = false,
+            queue = queue,
+        )
+    if action_id.equal("StartCraft"):
+        if not station.enabled:
+            return reject_plan("BOBA_STATION_DISABLED", "the station is disabled")
+        if inventory.wood < recipe.wood_cost:
+            return reject_plan("BOBA_INSUFFICIENT_MATERIALS", "not enough wood for this recipe")
+        if queue.active and queue.pending >= 10:
+            return reject_plan("BOBA_QUEUE_FULL", "the production queue is full")
+        let proposed_inventory = game_schema.Inventory(
+            wood = inventory.wood - recipe.wood_cost,
+            planks = inventory.planks,
+        )
+        var proposed_queue = game_schema.ProductionQueue(
+            active = true,
+            pending = 0,
+            remaining_ticks = recipe.duration_ticks,
+        )
+        if queue.active:
+            proposed_queue = game_schema.ProductionQueue(
+                active = true,
+                pending = queue.pending + 1,
+                remaining_ticks = queue.remaining_ticks,
+            )
+        if not validate_inventory_value(proposed_inventory, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        if not validate_queue_value(proposed_queue, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_inventory = true,
+            inventory = proposed_inventory,
+            update_queue = true,
+            queue = proposed_queue,
+        )
+    if action_id.equal("AdvanceTick"):
+        if not station.enabled:
+            return reject_plan("BOBA_STATION_DISABLED", "the station is disabled")
+        if not queue.active:
+            return reject_plan("BOBA_IDLE", "there is no active craft")
+        let next_remaining = queue.remaining_ticks - 1
+        var proposed_inventory = game_schema.Inventory(
+            wood = inventory.wood,
+            planks = inventory.planks,
+        )
+        var proposed_queue = game_schema.ProductionQueue(
+            active = true,
+            pending = queue.pending,
+            remaining_ticks = next_remaining,
+        )
+        if next_remaining <= 0:
+            if inventory.planks + recipe.output_planks > 99:
+                return reject_plan("BOBA_OUTPUT_CAP", "plank storage is full")
+            proposed_inventory = game_schema.Inventory(
+                wood = inventory.wood,
+                planks = inventory.planks + recipe.output_planks,
+            )
+            if queue.pending > 0:
+                proposed_queue = game_schema.ProductionQueue(
+                    active = true,
+                    pending = queue.pending - 1,
+                    remaining_ticks = recipe.duration_ticks,
+                )
+            else:
+                proposed_queue = game_schema.ProductionQueue(
+                    active = false,
+                    pending = 0,
+                    remaining_ticks = 0,
+                )
+        if not validate_inventory_value(proposed_inventory, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        if not validate_queue_value(proposed_queue, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_inventory = true,
+            inventory = proposed_inventory,
+            update_queue = true,
+            queue = proposed_queue,
+        )
+    if action_id.equal("CancelCraft"):
+        if not station.enabled:
+            return reject_plan("BOBA_STATION_DISABLED", "the station is disabled")
+        if not queue.active:
+            return reject_plan("BOBA_IDLE", "there is no active craft")
+        let proposed_queue = game_schema.ProductionQueue(
+            active = false,
+            pending = 0,
+            remaining_ticks = 0,
+        )
+        if not validate_queue_value(proposed_queue, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_inventory = false,
+            inventory = inventory,
+            update_queue = true,
+            queue = proposed_queue,
+        )
+    return reject_plan("BOBA_UNKNOWN_ACTION", "unknown action")
+
+
 public function legal_action_ids(world: ref[world_mod.World]) -> vec.Vec[string.String]:
     var result = vec.Vec[string.String].create()
-    let node = station_for(world) else:
-        return result
-    let station = station_state(world, node) else:
-        return result
-    result.push(string.String.from_str("AddMaterial"))
-    if not station.enabled:
-        return result
-    let inventory = inventory_state(world, node) else:
-        return result
-    let recipe = recipe_state(world, node) else:
-        return result
-    let queue = queue_state(world, node) else:
-        return result
-    if inventory.wood >= recipe.wood_cost and (not queue.active or queue.pending < 10):
-        result.push(string.String.from_str("StartCraft"))
-    if queue.active:
-        result.push(string.String.from_str("AdvanceTick"))
-        result.push(string.String.from_str("CancelCraft"))
+    let candidates = array[str, 4]("AddMaterial", "StartCraft", "AdvanceTick", "CancelCraft")
+    var index: ptr_uint = 0
+    while index < 4:
+        var plan = plan_action(world, candidates[index])
+        if plan.accepted:
+            result.push(string.String.from_str(candidates[index]))
+        plan.release()
+        index += 1
     return result
 
 
@@ -157,24 +342,28 @@ public function validate_world(world: ref[world_mod.World]) -> ValidationReport:
     match adapter.validate_station(station):
         Result.failure as failure:
             var msg = string.String.from_str(failure.error.as_str())
+            failure.error.release()
             return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = msg)
         Result.success:
             pass
     match adapter.validate_inventory(inventory):
         Result.failure as failure:
             var msg = string.String.from_str(failure.error.as_str())
+            failure.error.release()
             return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = msg)
         Result.success:
             pass
     match adapter.validate_recipe(recipe):
         Result.failure as failure:
             var msg = string.String.from_str(failure.error.as_str())
+            failure.error.release()
             return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = msg)
         Result.success:
             pass
     match adapter.validate_production_queue(queue):
         Result.failure as failure:
             var msg = string.String.from_str(failure.error.as_str())
+            failure.error.release()
             return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = msg)
         Result.success:
             pass
@@ -182,111 +371,44 @@ public function validate_world(world: ref[world_mod.World]) -> ValidationReport:
 
 
 public function apply_action(world: ref[world_mod.World], action_id: str) -> ActionOutcome:
+    var plan = plan_action(world, action_id)
+    if not plan.accepted:
+        var rejected = reject(plan.code.as_str(), plan.message.as_str())
+        plan.release()
+        return rejected
     let node = station_for(world) else:
+        plan.release()
         return reject("BOBA_MISSING_TARGET", "station node missing")
-    let station = station_state(world, node) else:
-        return reject("BOBA_MISSING_TARGET", "Station component missing")
-    let inventory = inventory_state(world, node) else:
+    let previous_inventory = inventory_state(world, node) else:
+        plan.release()
         return reject("BOBA_MISSING_TARGET", "Inventory component missing")
-    let recipe = recipe_state(world, node) else:
-        return reject("BOBA_MISSING_TARGET", "Recipe component missing")
-    let queue = queue_state(world, node) else:
+    let previous_queue = queue_state(world, node) else:
+        plan.release()
         return reject("BOBA_MISSING_TARGET", "ProductionQueue component missing")
-    if action_id.equal("AddMaterial"):
-        if inventory.wood >= 99:
-            return reject("BOBA_MATERIAL_CAP", "wood storage is full")
-        let action_seq = world.record_event("station", node, action_id, -1, "crafting", "action", "", "", "", "")
-        let updated_inventory = game_schema.Inventory(wood = inventory.wood + 1, planks = inventory.planks)
-        match adapter.set_inventory(world, node, updated_inventory):
+    if plan.update_inventory:
+        match adapter.set_inventory(world, node, plan.inventory):
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not update inventory")
             Result.success:
                 pass
-        let _ = world.record_event("world", node, action_id, action_seq, "crafting", "outcome", "", "", "", outcome_for(world))
-        return accept()
-    if action_id.equal("StartCraft"):
-        if not station.enabled:
-            return reject("BOBA_STATION_DISABLED", "the station is disabled")
-        if inventory.wood < recipe.wood_cost:
-            return reject("BOBA_INSUFFICIENT_MATERIALS", "not enough wood for this recipe")
-        if queue.active and queue.pending >= 10:
-            return reject("BOBA_QUEUE_FULL", "the production queue is full")
-        let action_seq = world.record_event("station", node, action_id, -1, "crafting", "action", "", "", "", "")
-        let updated_inventory = game_schema.Inventory(wood = inventory.wood - recipe.wood_cost, planks = inventory.planks)
-        match adapter.set_inventory(world, node, updated_inventory):
+    if plan.update_queue:
+        match adapter.set_production_queue(world, node, plan.queue):
             Result.failure as failure:
                 failure.error.release()
-                return reject("BOBA_INTERNAL", "could not consume recipe materials")
-            Result.success:
-                pass
-        var updated_queue = game_schema.ProductionQueue(
-            active = true,
-            pending = queue.pending,
-            remaining_ticks = recipe.duration_ticks,
-        )
-        if queue.active:
-            updated_queue = game_schema.ProductionQueue(
-                active = true,
-                pending = queue.pending + 1,
-                remaining_ticks = queue.remaining_ticks,
-            )
-        match adapter.set_production_queue(world, node, updated_queue):
-            Result.failure as failure:
-                failure.error.release()
+                if plan.update_inventory:
+                    match adapter.set_inventory(world, node, previous_inventory):
+                        Result.failure as rollback_failure:
+                            rollback_failure.error.release()
+                        Result.success:
+                            pass
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not update production queue")
             Result.success:
                 pass
-        let _ = world.record_event("world", node, action_id, action_seq, "crafting", "outcome", "", "", "", outcome_for(world))
-        return accept()
-    if action_id.equal("AdvanceTick"):
-        if not station.enabled:
-            return reject("BOBA_STATION_DISABLED", "the station is disabled")
-        if not queue.active:
-            return reject("BOBA_IDLE", "there is no active craft")
-        let action_seq = world.record_event("station", node, action_id, -1, "tick", "action", "", "", "", "")
-        let next_remaining = queue.remaining_ticks - 1
-        var updated_inventory = game_schema.Inventory(wood = inventory.wood, planks = inventory.planks)
-        var updated_queue = game_schema.ProductionQueue(active = true, pending = queue.pending, remaining_ticks = next_remaining)
-        if next_remaining <= 0:
-            if inventory.planks + recipe.output_planks > 99:
-                return reject("BOBA_OUTPUT_CAP", "plank storage is full")
-            updated_inventory = game_schema.Inventory(wood = inventory.wood, planks = inventory.planks + recipe.output_planks)
-            if queue.pending > 0:
-                updated_queue = game_schema.ProductionQueue(
-                    active = true,
-                    pending = queue.pending - 1,
-                    remaining_ticks = recipe.duration_ticks,
-                )
-            else:
-                updated_queue = game_schema.ProductionQueue(active = false, pending = 0, remaining_ticks = 0)
-        match adapter.set_inventory(world, node, updated_inventory):
-            Result.failure as failure:
-                failure.error.release()
-                return reject("BOBA_INTERNAL", "could not update inventory")
-            Result.success:
-                pass
-        match adapter.set_production_queue(world, node, updated_queue):
-            Result.failure as failure:
-                failure.error.release()
-                return reject("BOBA_INTERNAL", "could not update production queue")
-            Result.success:
-                pass
-        let _ = world.record_event("world", node, action_id, action_seq, "tick", "outcome", "", "", "", outcome_for(world))
-        return accept()
-    if action_id.equal("CancelCraft"):
-        if not station.enabled:
-            return reject("BOBA_STATION_DISABLED", "the station is disabled")
-        if not queue.active:
-            return reject("BOBA_IDLE", "there is no active craft")
-        let action_seq = world.record_event("station", node, action_id, -1, "crafting", "action", "", "", "", "")
-        let cancelled = game_schema.ProductionQueue(active = false, pending = 0, remaining_ticks = 0)
-        match adapter.set_production_queue(world, node, cancelled):
-            Result.failure as failure:
-                failure.error.release()
-                return reject("BOBA_INTERNAL", "could not cancel production")
-            Result.success:
-                pass
-        let _ = world.record_event("world", node, action_id, action_seq, "crafting", "outcome", "", "", "", outcome_for(world))
-        return accept()
-    return reject("BOBA_UNKNOWN_ACTION", "unknown action")
+    let system_text = if action_id.equal("AdvanceTick"): "tick" else: "crafting"
+    let action_seq = world.record_event("station", node, action_id, -1, system_text, "action", "", "", "", "")
+    let _ = world.record_event("world", node, action_id, action_seq, system_text, "outcome", "", "", "", outcome_for(world))
+    plan.release()
+    return accept()

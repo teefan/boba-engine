@@ -35,11 +35,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "doc": "Current hit points.",
-            "end_column": 11,
-            "end_line": 19,
-            "line": 19,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/lantern/schema.mt"
           },
           "transient": false,
@@ -58,11 +57,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "doc": "Maximum hit points.",
-            "end_column": 11,
-            "end_line": 25,
-            "line": 25,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/lantern/schema.mt"
           },
           "transient": false,
@@ -73,11 +71,10 @@
       "label": "Health",
       "name": "Health",
       "source": {
-        "column": 15,
-        "doc": "Health component used by the encounter.",
-        "end_column": 20,
-        "end_line": 13,
-        "line": 13,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/lantern/schema.mt"
       },
       "version": 1
@@ -97,11 +94,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "doc": "Whether Heavy Strike is still available.",
-            "end_column": 26,
-            "end_line": 34,
-            "line": 34,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/lantern/schema.mt"
           },
           "transient": false
@@ -111,11 +107,10 @@
       "label": "Encounter",
       "name": "Encounter",
       "source": {
-        "column": 15,
-        "doc": "Encounter-wide state owned by the example game.",
-        "end_column": 23,
-        "end_line": 29,
-        "line": 29,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/lantern/schema.mt"
       },
       "version": 1

@@ -628,3 +628,193 @@ function test_failed_scene_load_leaves_world_untouched() -> void:
     expect_eq(log_text2.as_str(), "")
     expect_eq(w.trace.len(), before_trace)
     expect_eq(w.node_count(), 2)
+
+function report_contains(
+    report: world.DeferredFlushReport,
+    operation: str,
+    status: str,
+    code: str,
+    entity: str,
+) -> bool:
+    var index: ptr_uint = 0
+    while index < report.operations.len():
+        let item_ptr = report.operations.get(index) else:
+            break
+        let item = unsafe: read(item_ptr)
+        if item.operation.as_str().equal(operation) and item.status.as_str().equal(status) and item.code.as_str().equal(code) and item.entity.as_str().equal(entity):
+            return true
+        index += 1
+    return false
+
+@[test]
+function test_flush_deferred_report_mixed_operations() -> void:
+    var registry = load_registry(HEALTH_DESC)
+    defer: registry.release()
+    var doc = load_scene(TREE_SCENE, ptr_of(registry))
+    defer: doc.release()
+    var w = world.World.create(ptr_of(registry))
+    defer: w.release()
+    match w.instantiate_scene(doc):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "instantiate failed")
+            return
+    let parent = w.find_node("parent") else:
+        expect(false, "parent missing")
+        return
+    let child = w.find_node("child") else:
+        expect(false, "child missing")
+        return
+    let tr = transform.Transform2D(x = 4.0, y = 0.0, rotation = 0.0, scale_x = 1.0, scale_y = 1.0)
+    match w.set_local_transform(parent, tr):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "initial transform failed")
+    w.begin_query()
+    expect(w.remove_local_transform(parent))
+    expect(w.remove_local_transform(parent))
+    var parent_value = value.field_int(75)
+    match w.set_field_value(parent, "demo.health", "hp.current", parent_value):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "parent deferred set failed")
+    parent_value.release()
+    expect(w.remove_component(child, "demo.health"))
+    var child_value = value.field_int(77)
+    match w.set_field_value(child, "demo.health", "hp.current", child_value):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "child deferred set failed")
+    child_value.release()
+    let ghost = w.spawn_node("ghost", "Ghost") else as failure:
+        failure.release()
+        expect(false, "ghost spawn failed")
+        return
+    let doomed = w.spawn_node("doomed", "Doomed") else as failure:
+        failure.release()
+        expect(false, "doomed spawn failed")
+        return
+    match w.destroy_node(doomed):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "doomed destroy queue failed")
+    var no_flush = w.flush_deferred_report()
+    defer: no_flush.release()
+    expect_eq(no_flush.applied, 0)
+    expect_eq(no_flush.rejected, 0)
+    expect_eq(no_flush.skipped, 0)
+    w.end_query()
+    var report = w.flush_deferred_report()
+    defer: report.release()
+    expect_eq(report.applied, 5)
+    expect_eq(report.rejected, 1)
+    expect_eq(report.skipped, 2)
+    expect(report_contains(report, "component_remove", "applied", "", "child"))
+    expect(report_contains(report, "field_set", "applied", "", "parent"))
+    expect(report_contains(report, "field_set", "rejected", "BOBA_MISSING_COMPONENT", "child"))
+    expect(report_contains(report, "transform_remove", "applied", "", "parent"))
+    expect(report_contains(report, "transform_remove", "skipped", "BOBA_NO_CHANGE", "parent"))
+    expect(report_contains(report, "spawn", "applied", "", "ghost"))
+    expect(report_contains(report, "spawn", "skipped", "BOBA_ENTITY_DESTROYED", "doomed"))
+    expect_eq(w.has_component(child, "demo.health"), false)
+    expect_eq(w.get_int_field(parent, "demo.health", "hp.current"), Option[long].some(value = 75))
+    match w.find_node("ghost"):
+        Option.some:
+            pass
+        Option.none:
+            expect(false, "ghost spawn not flushed")
+    match w.find_node("doomed"):
+        Option.some:
+            expect(false, "destroyed pending spawn still present")
+        Option.none:
+            pass
+    # Legacy count wrapper still reports only applied operations.
+    w.begin_query()
+    var legacy_value = value.field_int(12)
+    match w.set_field_value(parent, "demo.health", "hp.current", legacy_value):
+        Result.success:
+            pass
+        Result.failure:
+            expect(false, "legacy deferred set failed")
+    legacy_value.release()
+    var child_gone = value.field_int(1)
+    match w.set_field_value(child, "demo.health", "hp.current", child_gone):
+        Result.success:
+            pass
+        Result.failure:
+            expect(false, "missing-component deferred set should queue")
+    child_gone.release()
+    w.end_query()
+    expect_eq(w.flush_deferred(), 1)
+    # One-shot report retains rejection and destruction diagnostics.
+    w.begin_query()
+    var holder = w.spawn_node("holder", "Holder") else as failure:
+        failure.release()
+        expect(false, "holder spawn failed")
+        return
+    w.end_query()
+    var spawn_report = w.flush_deferred_report()
+    defer: spawn_report.release()
+    expect_eq(spawn_report.applied, 1)
+    var text_registry = load_registry(TEXT_DESC)
+    defer: text_registry.release()
+    var text_world = world.World.create(ptr_of(text_registry))
+    defer: text_world.release()
+    let text_holder = text_world.spawn_node("labeler", "Labeler") else as failure:
+        failure.release()
+        expect(false, "text holder spawn failed")
+        return
+    text_world.begin_query()
+    match text_world.add_component(text_holder, "demo.label"):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "first deferred add failed")
+    match text_world.add_component(text_holder, "demo.label"):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "second deferred add should queue")
+    text_world.end_query()
+    var add_report = text_world.flush_deferred_report()
+    defer: add_report.release()
+    expect_eq(add_report.applied, 1)
+    expect_eq(add_report.rejected, 1)
+    expect(report_contains(add_report, "component_add", "applied", "", "labeler"))
+    expect(report_contains(add_report, "component_add", "rejected", "BOBA_COMPONENT_EXISTS", "labeler"))
+    expect_eq(text_world.has_component(text_holder, "demo.label"), true)
+    text_world.begin_query()
+    var label_value = value.field_text("doomed")
+    match text_world.set_field_value(text_holder, "demo.label", "label.text", label_value):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "text set queue failed")
+    label_value.release()
+    match text_world.destroy_node(text_holder):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+            expect(false, "text destroy queue failed")
+    text_world.end_query()
+    var destroy_report = text_world.flush_deferred_report()
+    defer: destroy_report.release()
+    expect_eq(destroy_report.applied, 1)
+    expect_eq(destroy_report.skipped, 1)
+    expect(report_contains(destroy_report, "destroy", "applied", "", "labeler"))
+    expect(report_contains(destroy_report, "field_set", "skipped", "BOBA_ENTITY_DESTROYED", "labeler"))
+    let _ = holder

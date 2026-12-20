@@ -2,11 +2,11 @@
 
 Boba is an independent Milk Tea game engine and authoring kernel built on the
 pinned Milk Tea 0.39.1 toolchain. The repository implements the M0–M3 first
-usable loop plus M3.5 foundation hardening: a generic one-shot JSON CLI, a
-runtime `World`/ECS core, persistent draft transactions with validation,
-undo and recovery, deterministic trusted runners, scenario assertions, causal
-event reports, and three headless fixtures (**Lantern**, **Orchard**, and
-**Workshop**).
+usable loop plus M3.5 foundation hardening and M3.6 correctness closeout: a
+generic one-shot JSON CLI, a runtime `World`/ECS core, persistent draft
+transactions with validation, undo and recovery, deterministic trusted runners
+with reproducible build identity, scenario assertions, causal event reports,
+and three headless fixtures (**Lantern**, **Orchard**, and **Workshop**).
 
 ## Layout
 
@@ -31,7 +31,7 @@ Tea compiler, and Valgrind for memory diagnostics. `toolchain.env` pins
 `MTC_BIN=/path/to/mtc` if needed.
 
 ```sh
-./tools/verify.sh     # build, deterministic generation, tests, sanitizers, memory, M3.5 suites, demo transcript
+./tools/verify.sh     # check-toolchain, pre-regeneration artifact check, build, tests, sanitizers, memory, M3.5/M3.6 suites, demo transcript
 ./tools/demo.sh       # build and run the nine-step scripted demonstration
 ./tools/memory_check.sh
 python3 tools/benchmark.py > /tmp/boba-benchmarks.md
@@ -77,16 +77,19 @@ declares an explicit `metadata_source`:
   tests; also reported blocked/legacy.
 
 Generated descriptors, adapters, and manifests carry compiler, target,
-metadata source, analysis/descriptor hashes, schema/runner/dependency
-fingerprints, and generator version. Stale or mismatched output is rejected.
+metadata source, analysis/descriptor hashes, schema/implementation/runner/
+dependency fingerprints, and generator version. Generated metadata is
+history-independent (clean and incremental generation are byte-identical);
+stale, mismatched, or stale-runner output is rejected.
 See `docs/compiler_integration.md`, `docs/toolchain.md`, and
 `docs/m35-handoff.md` for exact limitations.
 
 ## Milestone scope
 
 Implemented: M0 bootstrap, M1 runtime, M2 authoring kernel, M3 agent proof,
-and M3.5 foundation hardening (audit report in `docs/m35-audit.md`, handoff in
-`docs/m35-handoff.md`). M4–M7 (nested scenes/content tools, saves/migrations,
+M3.5 foundation hardening (audit report in `docs/m35-audit.md`, handoff in
+`docs/m35-handoff.md`), and M3.6 correctness closeout (handoff in
+`docs/m36-handoff.md`). M4–M7 (nested scenes/content tools, saves/migrations,
 presentation, graphical editor, advanced assets) are intentionally deferred.
 Live compiler inspection (`mtc inspect`) remains an unresolved external blocker
 in 0.39.1; all fallback metadata modes are explicit and reported.

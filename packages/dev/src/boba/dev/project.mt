@@ -6,6 +6,7 @@ import std.path as path_ops
 import std.string as string
 import std.vec as vec
 
+import boba.dev.build_identity as build_identity
 import boba.dev.compiler_reader as compiler_reader
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
@@ -34,6 +35,7 @@ public struct Project:
     adapter_manifest: string.String
     dependencies: vec.Vec[string.String]
     deps_fingerprint: string.String
+    implementation_fingerprint: string.String
     schema_fingerprint: string.String
     analysis_sha256: string.String
     descriptor_sha256: string.String
@@ -121,6 +123,7 @@ extending Project:
             index += 1
         this.dependencies.release()
         this.deps_fingerprint.release()
+        this.implementation_fingerprint.release()
         this.schema_fingerprint.release()
         this.analysis_sha256.release()
         this.descriptor_sha256.release()
@@ -371,6 +374,7 @@ function load_project_internal(
         adapter_manifest = string.String.create(),
         dependencies = try parse_string_array(ptr_of(config_root), "dependencies", false),
         deps_fingerprint = string.String.create(),
+        implementation_fingerprint = string.String.create(),
         schema_fingerprint = string.String.create(),
         analysis_sha256 = string.String.create(),
         descriptor_sha256 = string.String.create(),
@@ -493,6 +497,7 @@ function load_project_internal(
                 "legacy-mtc-parse",
                 ptr_of(base_root),
                 project.analysis_entry.as_str(),
+                project.root.as_str(),
             )
         else:
             generated_opt = compiler_reader.descriptor_from_declarations(
@@ -501,6 +506,7 @@ function load_project_internal(
                 "legacy-mtc-parse",
                 null,
                 project.analysis_entry.as_str(),
+                project.root.as_str(),
             )
         var generated_value = generated_opt else as failure:
             return Result[Project, errors.RuntimeError].failure(error = failure)
@@ -529,6 +535,7 @@ function load_project_internal(
                 "compiler-inspect",
                 ptr_of(base_root),
                 project.analysis_entry.as_str(),
+                project.root.as_str(),
             )
         else:
             generated_opt = compiler_reader.descriptor_from_declarations(
@@ -537,6 +544,7 @@ function load_project_internal(
                 "compiler-inspect",
                 null,
                 project.analysis_entry.as_str(),
+                project.root.as_str(),
             )
         var generated_value = generated_opt else as failure:
             return Result[Project, errors.RuntimeError].failure(error = failure)
@@ -576,6 +584,11 @@ function load_project_internal(
         project.inspection_detail = string.String.from_str("live compiler inspection available via `mtc inspect`")
     project.deps_fingerprint.release()
     project.deps_fingerprint = compute_deps_fingerprint(project.dependencies)
+    project.implementation_fingerprint.release()
+    project.implementation_fingerprint = try build_identity.compute_source_fingerprint(
+        project.root.as_str(),
+        project.generated_adapter.as_str(),
+    )
     project.schema_fingerprint.release()
     project.schema_fingerprint = schema_mod.save_schema_fingerprint(project.schema)
     project.analysis_sha256.release()
@@ -600,6 +613,7 @@ function load_project_internal(
         project.analysis_entry.as_str(),
         project.analysis_sha256.as_str(),
         project.descriptor_sha256.as_str(),
+        project.implementation_fingerprint.as_str(),
     )
     completed = true
     return Result[Project, errors.RuntimeError].success(value = project)

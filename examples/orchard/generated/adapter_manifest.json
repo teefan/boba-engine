@@ -1,8 +1,8 @@
 {
   "adapter_module": "orchard.generated_adapter",
-  "adapter_sha256": "d0a640e8ff55fd0eb4e1a53668fccff4b8c68772c4fe541558baf3cd26a573c5",
+  "adapter_sha256": "66931b56e4898519c87ec6adaa05add127383f65f5464fb179eef744579e9e97",
   "analysis_entry": "src/orchard/schema.mt",
-  "analysis_sha256": "e6f4773eb1c615b0015317b35234bac39ab5df28a39d8eb3be549ff6f7c1271d",
+  "analysis_sha256": "30e991b1f635263c1183f532374e963b0fff8b208cf800f41180edfd66f2af9d",
   "compiler_commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
   "compiler_version": "0.39.1",
   "dependencies": [
@@ -10,13 +10,14 @@
   ],
   "dependencies_fingerprint": "e417e86fde347f6424830ab5ff4b045ce991bcf308fd5902c016de03eb072fcd",
   "descriptor": "schemas/orchard.descriptor.json",
-  "descriptor_sha256": "6fc2ebc45990899ff32e340ae865e40d8cd65d595b34e17fc32f33f696819cb5",
+  "descriptor_sha256": "b73d6cae2e238adfc367e7ac3bf1126923a7453a07793154d1d12bf6549d8f52",
   "format": "boba.adapter-manifest.v1",
   "generated_adapter": "src/orchard/generated_adapter.mt",
   "generator_version": "1",
+  "implementation_fingerprint": "6cc844566ec8c043129b16058ad09b04e4c8726c42a5ff0ae5f44f4149f66f73",
   "metadata_source": "legacy-mtc-parse",
   "project": "orchard",
-  "runner_fingerprint": "849747230953b667d72bf8ea4a7dbba40d5408982cecfdf3b7bfc42642cd7a39",
+  "runner_fingerprint": "383a486954e3aa4366ca6bd1f00c87d50f319a3d99386de3f4b4128bea62c1ff",
   "schema_fingerprint": "9d2dcf6be172ec3df1ed9b65c2eb2396b1515a940e1ea398adbeaa26ffe587d4",
   "schema_module": "orchard.schema",
   "target": "linux-x86_64"

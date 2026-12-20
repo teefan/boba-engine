@@ -1236,6 +1236,7 @@ function build_runner_bindings_json(
     analysis_entry: str,
     analysis_sha256: str,
     descriptor_sha256: str,
+    implementation_fingerprint: str,
 ) -> json.JsonValue:
     var root = json.make_object()
     root.set_string("format", "boba.runner-bindings.v1")
@@ -1248,6 +1249,7 @@ function build_runner_bindings_json(
     root.set_string("analysis_entry", analysis_entry)
     root.set_string("analysis_sha256", analysis_sha256)
     root.set_string("descriptor_sha256", descriptor_sha256)
+    root.set_string("implementation_fingerprint", implementation_fingerprint)
     var comps = json.make_array()
     var keys = vec.Vec[string.String].create()
     defer: keys.release()
@@ -1337,6 +1339,7 @@ public function runner_fingerprint(
     analysis_entry: str,
     analysis_sha256: str,
     descriptor_sha256: str,
+    implementation_fingerprint: str = "",
 ) -> string.String:
     var bindings = build_runner_bindings_json(
         registry,
@@ -1349,6 +1352,7 @@ public function runner_fingerprint(
         analysis_entry,
         analysis_sha256,
         descriptor_sha256,
+        implementation_fingerprint,
     )
     defer: bindings.release()
     return hash_json(bindings)

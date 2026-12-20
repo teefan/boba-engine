@@ -7,6 +7,9 @@ public attribute[field] boba_editable(enabled: bool)
 public attribute[field] boba_default_int(value: int)
 public attribute[field] boba_default_bool(value: bool)
 public attribute[field] boba_default_text(value: str)
+public attribute[field] boba_persistent(enabled: bool)
+public attribute[field] boba_transient(enabled: bool)
+public attribute[field] boba_sensitive(enabled: bool)
 public attribute[function] boba_action(id: str, label: str, description: str)
 
 ## Station enabled state.

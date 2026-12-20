@@ -33,7 +33,7 @@ Every `boba.project.json` must declare `metadata_source`:
 | Mode | Behavior |
 |---|---|
 | `compiler-inspect` | Runs `mtc inspect <analysis_entry> --format json`, accepts only `mtc.inspect.v1`, converts compiler declarations + attributes into `boba.descriptor.v1`, and rejects stale/mismatched descriptors. If `mtc inspect` is unavailable or fails, project load fails with `BOBA_COMPILER_INSPECT_UNAVAILABLE`; there is **no silent fallback**. |
-| `legacy-mtc-parse` | Explicit 0.39.1 fixture compatibility mode. Runs the real `mtc parse` command on the analysis entry and recursively on local imported modules, parses struct/field/type/attribute/action declarations, and builds a descriptor. Existing descriptors provide fallback documentation/source spans only; discovered names, stable IDs, types, constraints, defaults, flags, and actions are authoritative. Stale descriptors are rejected with `BOBA_STALE_DESCRIPTOR`; stable-ID changes without migration are rejected with `BOBA_STABLE_ID_CHANGED`. Reported as `inspection_blocked: true`, `legacy_fixture_mode: true`. |
+| `legacy-mtc-parse` | Explicit 0.39.1 fixture compatibility mode. Runs the real `mtc parse` command on the analysis entry and recursively on local imported modules, parses struct/field/type/attribute/action declarations, and builds a descriptor. All emitted metadata is history-independent: current declarations, explicit attributes, documented defaults, and toolchain configuration determine values. A previous descriptor is consulted only for explicit compatibility/migration diagnostics (stable-ID and kind changes), never as a fallback for emitted field/component/source metadata. Documentation comments and precise source positions remain unavailable in `mtc parse` output (source paths with zero spans are emitted). Stale descriptors are rejected with `BOBA_STALE_DESCRIPTOR`; stable-ID changes without migration are rejected with `BOBA_STABLE_ID_CHANGED`. Reported as `inspection_blocked: true`, `legacy_fixture_mode: true`. |
 | `legacy-descriptor` | Explicit checked-in descriptor fixture mode for minimal tests. Requires a `fallback-descriptor` descriptor and reports the same legacy/blocked status. |
 
 Discovery (`project.summary`, `project.check`) reports the active mode,
@@ -86,7 +86,9 @@ Supported Boba attributes interpreted by the converter:
 - Component: `boba_component(id, description?, label?, version?, custom_validation?)`
 - Field: `boba_field(id, label?, description?, units?)`, `boba_range(min, max)`,
   `boba_editable(enabled)`, `boba_default_int(value)`,
-  `boba_default_bool(value)`, `boba_default_text(value)`
+  `boba_default_bool(value)`, `boba_default_text(value)`,
+  `boba_persistent(enabled)`, `boba_transient(enabled)`,
+  `boba_sensitive(enabled)`
 - Function/action: `boba_action(id, label?, description?)`
 
 Unknown arguments to these attributes, missing required arguments, wrong value
@@ -101,10 +103,11 @@ claim of live compiler inspection:
 
 - It parses the compiler's human-oriented AST text, which is not a versioned
   machine format.
-- Document comments are not present in `mtc parse` output; when a checked-in
-  descriptor exists its `source.doc` and line/column metadata are preserved.
-  If a descriptor is absent in a clean checkout, regenerated descriptors carry
-  schema semantics but no documentation comments and only path/zero positions.
+- Document comments and source positions are not present in `mtc parse`
+  output. Generated descriptors therefore carry current relative source paths
+  with zero positions and no documentation comments, whether regenerated with
+  or without a previous descriptor present. Previous descriptors never supply
+  fallback documentation/spans.
 - Local module traversal is a conservative import scan for local module files;
   standard-library and Boba dependency imports are skipped.
 - Primitive types used by the fixtures are mapped (`int` → integer, `bool` →
@@ -120,16 +123,28 @@ Generated artifacts carry full provenance:
 
 - Descriptor: `compiler.{version,commit,target,inspection}`, project ID,
   generator version, component/field IDs and metadata.
-- Adapter source: generated schema/runner fingerprints, metadata source,
-  analysis entry/SHA-256, descriptor SHA-256, compiler version/commit/target,
-  generator version.
+- Adapter source: generated schema/implementation/runner fingerprints,
+  metadata source, analysis entry/SHA-256, descriptor SHA-256, compiler
+  version/commit/target, generator version.
 - Manifest: all of the above plus dependencies fingerprint, adapter SHA-256,
-  and schema/runner fingerprints.
+  schema/implementation/runner fingerprints.
 
 `boba` project loading rejects a descriptor that does not match the current
 authoritative source in non-legacy-descriptor modes (`BOBA_STALE_DESCRIPTOR`).
-Runner invocation verifies adapter manifest schema/runner/provenance hashes,
-adapter file hash, and runner build identity/schema fingerprint.
+Effective metadata is history-independent: incremental regeneration with prior
+descriptor/adapter/manifest artifacts present is byte-identical to generation
+from a clean copy for identical authoritative inputs (editable, units,
+defaults, descriptions, constraints, persistence flags, component/action
+metadata, compiler/generator provenance, and source metadata). Previous
+descriptors are used only for explicit stable-ID/kind compatibility
+diagnostics.
+
+Runner invocation verifies adapter manifest schema, implementation-source and
+runner fingerprints, provenance hashes, adapter file hash, and runner build
+identity/schema fingerprint. The runner build identity includes game
+implementation sources, resolved path-dependency/runtime sources, package
+build configuration, compiler identity/target, generated adapter inputs, and
+dependency fingerprints, using logical relative paths/content hashes only.
 
 ## Rename with durable IDs
 

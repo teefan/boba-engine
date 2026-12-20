@@ -55,10 +55,13 @@
   report compiler integration blocked. No compiler source changes are made in
   this repository.
 - Compatibility is split into `schema_fingerprint` (save/ID/kind/constraint
-  compatibility) and `runner_fingerprint` (typed binding names, generator,
-  compiler, target, dependency versions). Display-only metadata and source
-  spans do not change save compatibility. Adapter generation is deterministic
-  and writes through atomic temp-file replacement.
+  compatibility) and `runner_fingerprint` (executable build identity: typed
+  binding names, generated adapter inputs, game/imported implementation
+  sources, transitive path-dependency/runtime sources, package build
+  configuration, generator, compiler identity, target, and dependency
+  resolution). Display-only metadata and source spans do not change save
+  compatibility. Adapter generation is deterministic and writes through
+  atomic temp-file replacement.
 - Drafts are project-local JSON under ignored `.boba/` storage. Every draft
   has an owner, base revision, base file hashes, monotonic draft version, and
   a snapshot of authored documents. Property edits validate type, range,
@@ -157,3 +160,53 @@
   Workshop-specific logic to the generic CLI, runtime, dev kernel, schema
   reader, or adapter generator; it is discovered, edited, simulated,
   snapshotted, replayed, and committed through the existing public protocol.
+
+
+## M3.6 correctness closeout decisions
+
+- **History-independent metadata generation.** Compiler metadata conversion
+  emits values only from current declarations/attributes, documented defaults
+  (editable=true, persistent=true, transient=false, sensitive=false, empty
+  description/units, version=1, custom_validation=false), current source
+  paths, and toolchain configuration (`MTC_BIN` version plus `toolchain.env`
+  commit/target when environment variables are unset). Previous descriptors
+  are used solely for compatibility diagnostics (`BOBA_STABLE_ID_CHANGED`,
+  kind changes, stale-output comparisons); they never supply fallback field or
+  component metadata, source docs/spans, actions, requires/conflicts,
+  compiler fields, or generator version. Clean and incremental generation are
+  byte-identical for identical authoritative input.
+- **Reproducible executable freshness separate from schema compatibility.**
+  `implementation_fingerprint` hashes logical relative paths and contents of
+  game sources, `package.toml` build configuration, and recursively resolved
+  path-dependency package sources (including runtime inputs). No absolute
+  paths, timestamps, or cache state enter the hash. `runner_fingerprint`
+  combines it with generated adapter inputs/provenance, and
+  `schema_fingerprint` remains independent. A schema-compatible but stale
+  executable is rejected with structured `BOBA_RUNNER_MISMATCH`; game source
+  changes require regenerating the game adapter and rebuilding the game runner,
+  not rebuilding the generic CLI.
+- **Side-effect-free action planning.** Lantern, Orchard, and Workshop each
+  expose one side-effect-free `plan_action` used by both `legal_action_ids`
+  and `apply_action`. Plans validate all component values and rules before any
+  mutation or gameplay event; rejected actions preserve logical state, clock,
+  RNG, and authoritative trace events. Workshop always reports
+  `AddMaterial`/`StartCraft`/`AdvanceTick`/`CancelCraft` legal actions only
+  when their full preflight conditions pass (wood cap, output capacity,
+  disabled station, idle production, full queue, insufficient materials).
+- **Structured deferred-operation reporting.** `World.flush_deferred_report`
+  and `World.update_behavior_report` return applied/rejected/skipped counts and
+  per-operation records with operation kind, status, error/skip code, message,
+  stable entity ID, and component/field IDs. Expected destruction
+  cancellations are `skipped` with `BOBA_ENTITY_DESTROYED`; no-op removals are
+  `skipped` with `BOBA_NO_CHANGE`; invalid operations are `rejected` with the
+  underlying runtime error code. `flush_deferred`/`update_behavior` remain
+  count-returning compatibility wrappers, and flush ordering/iteration safety
+  and memory ownership are preserved.
+- **Pre-regeneration stale-artifact gate.** `scripts/check-generated.sh` runs
+  against the freshly built generic CLI before `tools/build.sh` regenerates
+  anything, backing up committed generated files and failing with an
+  actionable diagnostic (while restoring the stale file) when a descriptor,
+  adapter, or manifest differs or generation is nondeterministic.
+- **Toolchain layout compatibility.** `scripts/check-toolchain.sh` resolves
+  `std/` in both installed and vendored bootstrap layouts and verifies actual
+  resolution with a minimal compile-and-run standard-library probe.

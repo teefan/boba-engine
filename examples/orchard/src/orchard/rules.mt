@@ -24,6 +24,18 @@ public struct ValidationReport:
     message: string.String
 
 
+struct ActionPlan:
+    accepted: bool
+    code: string.String
+    message: string.String
+    update_cell: bool
+    cell: game_schema.GridCell
+    update_basket: bool
+    basket: game_schema.Basket
+    update_progress: bool
+    progress: game_schema.DeliveryProgress
+
+
 extending ActionOutcome:
     public editable function release() -> void:
         this.code.release()
@@ -31,6 +43,12 @@ extending ActionOutcome:
 
 
 extending ValidationReport:
+    public editable function release() -> void:
+        this.code.release()
+        this.message.release()
+
+
+extending ActionPlan:
     public editable function release() -> void:
         this.code.release()
         this.message.release()
@@ -53,6 +71,20 @@ function accept() -> ActionOutcome:
         accepted = true,
         code = string.String.create(),
         message = string.String.create(),
+    )
+
+
+function reject_plan(code: str, message: str) -> ActionPlan:
+    return ActionPlan(
+        accepted = false,
+        code = string.String.from_str(code),
+        message = string.String.from_str(message),
+        update_cell = false,
+        cell = game_schema.GridCell(column = 0, row = 0),
+        update_basket = false,
+        basket = game_schema.Basket(count = 0, capacity = 0),
+        update_progress = false,
+        progress = game_schema.DeliveryProgress(delivered = 0, apples_remaining = 0),
     )
 
 
@@ -92,6 +124,48 @@ function rules_for(world: ref[world_mod.World], node: world_mod.NodeHandle) -> O
             return Option[game_schema.OrchardRules].none()
 
 
+function validate_cell_value(
+    value: game_schema.GridCell,
+    failure_text: ref[string.String],
+) -> bool:
+    match adapter.validate_grid_cell(value):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure_text.clear()
+            failure_text.append(failure.error.as_str())
+            failure.error.release()
+            return false
+
+
+function validate_basket_value(
+    value: game_schema.Basket,
+    failure_text: ref[string.String],
+) -> bool:
+    match adapter.validate_basket(value):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure_text.clear()
+            failure_text.append(failure.error.as_str())
+            failure.error.release()
+            return false
+
+
+function validate_progress_value(
+    value: game_schema.DeliveryProgress,
+    failure_text: ref[string.String],
+) -> bool:
+    match adapter.validate_delivery_progress(value):
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure_text.clear()
+            failure_text.append(failure.error.as_str())
+            failure.error.release()
+            return false
+
+
 public function outcome_for(world: ref[world_mod.World]) -> str:
     let courier = world.find_node("courier") else:
         return "invalid"
@@ -108,35 +182,148 @@ public function outcome_for(world: ref[world_mod.World]) -> str:
     return "ongoing"
 
 
-public function legal_action_ids(world: ref[world_mod.World]) -> vec.Vec[string.String]:
-    var result = vec.Vec[string.String].create()
-    if not outcome_for(world).equal("ongoing"):
-        return result
+function plan_action(world: ref[world_mod.World], action_id: str, action_tick: long) -> ActionPlan:
     let courier = world.find_node("courier") else:
-        return result
+        return reject_plan("BOBA_MISSING_TARGET", "courier node missing")
+    let rules_node = world.find_node("rules") else:
+        return reject_plan("BOBA_MISSING_TARGET", "rules node missing")
+    let early_progress = progress_for(world, courier) else:
+        return reject_plan("BOBA_MISSING_TARGET", "DeliveryProgress component missing")
+    let early_rules = rules_for(world, rules_node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "OrchardRules component missing")
+    if early_progress.delivered >= early_rules.quota or action_tick > long<-early_rules.deadline:
+        return reject_plan("BOBA_TERMINAL_ACTION", "the orchard run is already over")
+    var input_enabled = true
     match adapter.get_courier_input(world, courier):
         Result.success as payload:
             var input = payload.value
-            let allowed = input.enabled
+            input_enabled = input.enabled
             input.display_label.release()
-            if not allowed:
-                return result
         Result.failure as failure:
             failure.error.release()
+            return reject_plan("BOBA_MISSING_TARGET", "CourierInput component missing")
+    if not input_enabled:
+        return reject_plan("BOBA_DISABLED", "courier input is disabled")
     let cell = grid_cell_for(world, courier) else:
-        return result
+        return reject_plan("BOBA_MISSING_TARGET", "GridCell component missing")
     let basket = basket_for(world, courier) else:
-        return result
+        return reject_plan("BOBA_MISSING_TARGET", "Basket component missing")
     let progress = progress_for(world, courier) else:
-        return result
-    if cell.column < 2:
-        result.push(string.String.from_str("move_right"))
-    if cell.column > 0:
-        result.push(string.String.from_str("move_left"))
-    if cell.column == 1 and progress.apples_remaining > 0 and basket.count < basket.capacity:
-        result.push(string.String.from_str("collect"))
-    if cell.column == 2 and basket.count > 0:
-        result.push(string.String.from_str("deliver"))
+        return reject_plan("BOBA_MISSING_TARGET", "DeliveryProgress component missing")
+    let rules = rules_for(world, rules_node) else:
+        return reject_plan("BOBA_MISSING_TARGET", "OrchardRules component missing")
+    var failure_text = string.String.create()
+    defer: failure_text.release()
+    if action_id.equal("move_right"):
+        if cell.column >= 2:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "cannot move right outside the lane")
+        let proposed_cell = game_schema.GridCell(column = cell.column + 1, row = cell.row)
+        if not validate_cell_value(proposed_cell, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_cell = true,
+            cell = proposed_cell,
+            update_basket = false,
+            basket = basket,
+            update_progress = false,
+            progress = progress,
+        )
+    if action_id.equal("move_left"):
+        if cell.column <= 0:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "cannot move left outside the lane")
+        let proposed_cell = game_schema.GridCell(column = cell.column - 1, row = cell.row)
+        if not validate_cell_value(proposed_cell, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_cell = true,
+            cell = proposed_cell,
+            update_basket = false,
+            basket = basket,
+            update_progress = false,
+            progress = progress,
+        )
+    if action_id.equal("collect"):
+        if cell.column != 1:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "collect is only legal at cell one")
+        if progress.apples_remaining <= 0:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "no apples remain at cell one")
+        if basket.count >= basket.capacity:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "basket is full")
+        var take = basket.capacity - basket.count
+        if take > progress.apples_remaining:
+            take = progress.apples_remaining
+        let proposed_basket = game_schema.Basket(
+            count = basket.count + take,
+            capacity = basket.capacity,
+        )
+        let proposed_progress = game_schema.DeliveryProgress(
+            delivered = progress.delivered,
+            apples_remaining = progress.apples_remaining - take,
+        )
+        if not validate_basket_value(proposed_basket, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        if not validate_progress_value(proposed_progress, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_cell = false,
+            cell = cell,
+            update_basket = true,
+            basket = proposed_basket,
+            update_progress = true,
+            progress = proposed_progress,
+        )
+    if action_id.equal("deliver"):
+        if cell.column != 2:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "deliver is only legal at the depot")
+        if basket.count <= 0:
+            return reject_plan("BOBA_ACTION_ILLEGAL", "basket is empty")
+        let proposed_progress = game_schema.DeliveryProgress(
+            delivered = progress.delivered + basket.count,
+            apples_remaining = progress.apples_remaining,
+        )
+        let proposed_basket = game_schema.Basket(
+            count = 0,
+            capacity = basket.capacity,
+        )
+        if not validate_progress_value(proposed_progress, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        if not validate_basket_value(proposed_basket, ref_of(failure_text)):
+            return reject_plan("BOBA_INVARIANT", failure_text.as_str())
+        if rules.quota <= 0 or rules.deadline <= 0:
+            return reject_plan("BOBA_INVARIANT", "quota and deadline must be positive")
+        return ActionPlan(
+            accepted = true,
+            code = string.String.create(),
+            message = string.String.create(),
+            update_cell = false,
+            cell = cell,
+            update_basket = true,
+            basket = proposed_basket,
+            update_progress = true,
+            progress = proposed_progress,
+        )
+    return reject_plan("BOBA_UNKNOWN_ACTION", "unknown action")
+
+
+public function legal_action_ids(world: ref[world_mod.World]) -> vec.Vec[string.String]:
+    var result = vec.Vec[string.String].create()
+    let candidates = array[str, 4]("move_right", "move_left", "collect", "deliver")
+    var index: ptr_uint = 0
+    while index < 4:
+        var plan = plan_action(world, candidates[index], world.tick + 1)
+        if plan.accepted:
+            result.push(string.String.from_str(candidates[index]))
+        plan.release()
+        index += 1
     return result
 
 
@@ -175,102 +362,59 @@ public function validate_world(world: ref[world_mod.World]) -> ValidationReport:
 
 
 public function apply_action(world: ref[world_mod.World], action_id: str) -> ActionOutcome:
+    var plan = plan_action(world, action_id, world.tick)
+    if not plan.accepted:
+        var rejected = reject(plan.code.as_str(), plan.message.as_str())
+        plan.release()
+        return rejected
     let courier = world.find_node("courier") else:
+        plan.release()
         return reject("BOBA_MISSING_TARGET", "courier node missing")
-    let rules_node = world.find_node("rules") else:
-        return reject("BOBA_MISSING_TARGET", "rules node missing")
-    let early_progress = progress_for(world, courier) else:
-        return reject("BOBA_MISSING_TARGET", "DeliveryProgress component missing")
-    let early_rules = rules_for(world, rules_node) else:
-        return reject("BOBA_MISSING_TARGET", "OrchardRules component missing")
-    if early_progress.delivered >= early_rules.quota or world.tick > long<-early_rules.deadline:
-        return reject("BOBA_TERMINAL_ACTION", "the orchard run is already over")
-    var input_enabled = true
-    match adapter.get_courier_input(world, courier):
-        Result.success as payload:
-            var input = payload.value
-            input_enabled = input.enabled
-            input.display_label.release()
-        Result.failure as failure:
-            failure.error.release()
-            return reject("BOBA_MISSING_TARGET", "CourierInput component missing")
-    if not input_enabled:
-        return reject("BOBA_DISABLED", "courier input is disabled")
-    let cell = grid_cell_for(world, courier) else:
-        return reject("BOBA_MISSING_TARGET", "GridCell component missing")
-    let basket = basket_for(world, courier) else:
-        return reject("BOBA_MISSING_TARGET", "Basket component missing")
-    let progress = progress_for(world, courier) else:
-        return reject("BOBA_MISSING_TARGET", "DeliveryProgress component missing")
-    let _ = rules_for(world, rules_node) else:
-        return reject("BOBA_MISSING_TARGET", "OrchardRules component missing")
-    if action_id.equal("move_right"):
-        if cell.column >= 2:
-            return reject("BOBA_ACTION_ILLEGAL", "cannot move right outside the lane")
+    if action_id.equal("move_right") or action_id.equal("move_left"):
         let action_seq = world.record_event("courier", courier, action_id, -1, "rules", "action", "", "", "", "")
         let cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "movement", parent_sequence = action_seq)
-        match world.mutate_int_field(courier, "orchard.grid_cell", "grid.column", long<-cell.column + 1, cause):
+        match world.mutate_int_field(courier, "orchard.grid_cell", "grid.column", long<-plan.cell.column, cause):
             Result.success:
                 pass
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not move courier")
         let _ = world.record_event("world", courier, action_id, action_seq, "rules", "outcome", "", "", "", outcome_for(world))
-        return accept()
-    if action_id.equal("move_left"):
-        if cell.column <= 0:
-            return reject("BOBA_ACTION_ILLEGAL", "cannot move left outside the lane")
-        let action_seq = world.record_event("courier", courier, action_id, -1, "rules", "action", "", "", "", "")
-        let cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "movement", parent_sequence = action_seq)
-        match world.mutate_int_field(courier, "orchard.grid_cell", "grid.column", long<-cell.column - 1, cause):
-            Result.success:
-                pass
-            Result.failure as failure:
-                failure.error.release()
-                return reject("BOBA_INTERNAL", "could not move courier")
-        let _ = world.record_event("world", courier, action_id, action_seq, "rules", "outcome", "", "", "", outcome_for(world))
+        plan.release()
         return accept()
     if action_id.equal("collect"):
-        if cell.column != 1:
-            return reject("BOBA_ACTION_ILLEGAL", "collect is only legal at cell one")
-        if progress.apples_remaining <= 0:
-            return reject("BOBA_ACTION_ILLEGAL", "no apples remain at cell one")
-        if basket.count >= basket.capacity:
-            return reject("BOBA_ACTION_ILLEGAL", "basket is full")
-        var take = basket.capacity - basket.count
-        if take > progress.apples_remaining:
-            take = progress.apples_remaining
         let action_seq = world.record_event("courier", courier, action_id, -1, "rules", "action", "", "", "", "")
         let basket_cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "collect", parent_sequence = action_seq)
         var parent_seq = action_seq
-        match world.mutate_int_field(courier, "orchard.basket", "basket.count", long<-basket.count + take, basket_cause):
+        match world.mutate_int_field(courier, "orchard.basket", "basket.count", long<-plan.basket.count, basket_cause):
             Result.success as mutation:
                 parent_seq = mutation.value.event_sequence
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not update basket")
         let progress_cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "collect", parent_sequence = parent_seq)
-        match world.mutate_int_field(courier, "orchard.delivery_progress", "progress.apples_remaining", long<-progress.apples_remaining - take, progress_cause):
+        match world.mutate_int_field(courier, "orchard.delivery_progress", "progress.apples_remaining", long<-plan.progress.apples_remaining, progress_cause):
             Result.success:
                 pass
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not update orchard cell")
         let _ = world.record_event("world", courier, action_id, parent_seq, "rules", "outcome", "", "", "", outcome_for(world))
+        plan.release()
         return accept()
     if action_id.equal("deliver"):
-        if cell.column != 2:
-            return reject("BOBA_ACTION_ILLEGAL", "deliver is only legal at the depot")
-        if basket.count <= 0:
-            return reject("BOBA_ACTION_ILLEGAL", "basket is empty")
         let action_seq = world.record_event("courier", courier, action_id, -1, "rules", "action", "", "", "", "")
         let progress_cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "deliver", parent_sequence = action_seq)
         var parent_seq = action_seq
-        match world.mutate_int_field(courier, "orchard.delivery_progress", "progress.delivered", long<-progress.delivered + basket.count, progress_cause):
+        match world.mutate_int_field(courier, "orchard.delivery_progress", "progress.delivered", long<-plan.progress.delivered, progress_cause):
             Result.success as mutation:
                 parent_seq = mutation.value.event_sequence
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not update delivery progress")
         let basket_cause = world_mod.MutationCause(actor = "courier", source_action = action_id, system = "deliver", parent_sequence = parent_seq)
         match world.mutate_int_field(courier, "orchard.basket", "basket.count", 0, basket_cause):
@@ -278,7 +422,10 @@ public function apply_action(world: ref[world_mod.World], action_id: str) -> Act
                 pass
             Result.failure as failure:
                 failure.error.release()
+                plan.release()
                 return reject("BOBA_INTERNAL", "could not empty basket")
         let _ = world.record_event("world", courier, action_id, parent_seq, "rules", "outcome", "", "", "", outcome_for(world))
+        plan.release()
         return accept()
+    plan.release()
     return reject("BOBA_UNKNOWN_ACTION", "unknown action")

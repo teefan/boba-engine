@@ -8,11 +8,12 @@ import boba.runtime.world as world_mod
 import orchard.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "9d2dcf6be172ec3df1ed9b65c2eb2396b1515a940e1ea398adbeaa26ffe587d4"
-public const GENERATED_RUNNER_FINGERPRINT: str = "849747230953b667d72bf8ea4a7dbba40d5408982cecfdf3b7bfc42642cd7a39"
+public const GENERATED_RUNNER_FINGERPRINT: str = "383a486954e3aa4366ca6bd1f00c87d50f319a3d99386de3f4b4128bea62c1ff"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "6cc844566ec8c043129b16058ad09b04e4c8726c42a5ff0ae5f44f4149f66f73"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/orchard/schema.mt"
-public const GENERATED_ANALYSIS_SHA256: str = "e6f4773eb1c615b0015317b35234bac39ab5df28a39d8eb3be549ff6f7c1271d"
-public const GENERATED_DESCRIPTOR_SHA256: str = "6fc2ebc45990899ff32e340ae865e40d8cd65d595b34e17fc32f33f696819cb5"
+public const GENERATED_ANALYSIS_SHA256: str = "30e991b1f635263c1183f532374e963b0fff8b208cf800f41180edfd66f2af9d"
+public const GENERATED_DESCRIPTOR_SHA256: str = "b73d6cae2e238adfc367e7ac3bf1126923a7453a07793154d1d12bf6549d8f52"
 public const GENERATED_COMPILER_VERSION: str = "0.39.1"
 public const GENERATED_COMPILER_COMMIT: str = "41d1498b3d67706bd47a5cc1692d0d108e7727cd"
 public const GENERATED_TARGET: str = "linux-x86_64"

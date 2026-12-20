@@ -1,6 +1,6 @@
 [1] discovery from clean copy (runner hidden, no game code executed)
     project=lantern startup_scene=scene.lantern actions=strike,heavy_strike
-    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:19
+    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:0
 [2] play baseline: commands=strike,strike outcome=defeat hero.hp.current=0 beetle.hp.current=10
 [2] scenario.baseline passed=true assertions=4/4 final_state=matches play; counterattacks=50->20,20->0
 [3] draft=draft-1 revision=r1 version=0

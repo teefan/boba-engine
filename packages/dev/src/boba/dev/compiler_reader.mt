@@ -788,6 +788,70 @@ function read_attr_bool(
             ))
 
 
+function toolchain_config_value(key: str, search_root: str) -> Option[string.String]:
+    match env_mod.get(key):
+        Option.some as configured:
+            if configured.value.len > 0:
+                return Option[string.String].some(value = string.String.from_str(configured.value))
+        Option.none:
+            pass
+    var directory = string.String.create()
+    if search_root.len > 0:
+        directory.assign(search_root)
+    else:
+        match fs.current_directory():
+            Result.success as cwd_payload:
+                directory = cwd_payload.value
+            Result.failure as failure:
+                failure.error.release()
+                directory.release()
+                return Option[string.String].none()
+    defer: directory.release()
+    var steps: ptr_uint = 0
+    while directory.len() > 0 and steps < 32:
+        var candidate = path_ops.join(directory.as_str(), "toolchain.env")
+        if fs.is_file(candidate.as_str()):
+            match fs.read_text(candidate.as_str()):
+                Result.success as payload:
+                    var text_value = payload.value
+                    defer: text_value.release()
+                    var line_start: ptr_uint = 0
+                    var index: ptr_uint = 0
+                    while index <= text_value.len:
+                        let at_end = index == text_value.len
+                        let at_newline = not at_end and text_value.as_str().byte_at(index) == 10
+                        if at_end or at_newline:
+                            let line = text_value.as_str().slice(line_start, index - line_start).trim_ascii_whitespace()
+                            if line.len > 0 and line.byte_at(0) != 35:
+                                let eq_opt = find_char(line, 61)
+                                match eq_opt:
+                                    Option.some as eq_index:
+                                        let name = line.slice(0, eq_index.value).trim_ascii_whitespace()
+                                        if name.equal(key):
+                                            var raw_value = line.slice(eq_index.value + 1, line.len - eq_index.value - 1).trim_ascii_whitespace()
+                                            if raw_value.len >= 2 and (raw_value.byte_at(0) == 34 or raw_value.byte_at(0) == 39) and raw_value.byte_at(raw_value.len - 1) == raw_value.byte_at(0):
+                                                raw_value = raw_value.slice(1, raw_value.len - 2)
+                                            candidate.release()
+                                            return Option[string.String].some(value = string.String.from_str(raw_value))
+                                    Option.none:
+                                        pass
+                            if at_end:
+                                break
+                            line_start = index + 1
+                        index += 1
+                Result.failure as failure:
+                    failure.error.release()
+        candidate.release()
+        let parent_view = path_ops.dirname(directory.as_str())
+        if parent_view.len == 0 or parent_view.equal(directory.as_str()) or parent_view.equal("."):
+            break
+        var parent = string.String.from_str(parent_view)
+        directory.release()
+        directory = parent
+        steps += 1
+    return Option[string.String].none()
+
+
 function detect_compiler_version() -> string.String:
     var mtc_bin = compiler_bin_string()
     defer: mtc_bin.release()
@@ -809,32 +873,6 @@ function detect_compiler_version() -> string.String:
         Result.failure as failure:
             failure.error.release()
     return string.String.create()
-
-
-function base_compiler_field(base: ptr[json.JsonValue]?, key: str) -> Option[string.String]:
-    let base_ptr = base else:
-        return Option[string.String].none()
-    let compiler_opt = unsafe: read(base_ptr).get_object("compiler")
-    let compiler_ptr = compiler_opt else:
-        return Option[string.String].none()
-    match unsafe: read(compiler_ptr).get_string(key):
-        Option.some as value:
-            return Option[string.String].some(value = string.String.from_str(value.value))
-        Option.none:
-            return Option[string.String].none()
-
-
-function base_generator_version(base: ptr[json.JsonValue]?) -> string.String:
-    let base_ptr = base else:
-        return string.String.from_str("1")
-    let gen_opt = unsafe: read(base_ptr).get_object("generator")
-    let gen_ptr = gen_opt else:
-        return string.String.from_str("1")
-    match unsafe: read(gen_ptr).get_string("version"):
-        Option.some as value:
-            return string.String.from_str(value.value)
-        Option.none:
-            return string.String.from_str("1")
 
 
 function find_id_object(array_value: ptr[json.JsonValue], id: str) -> ptr[json.JsonValue]?:
@@ -874,30 +912,18 @@ function find_base_field(component: ptr[json.JsonValue]?, id: str) -> ptr[json.J
 
 function copy_source(
     decl: ptr[json.JsonValue],
-    base_obj: ptr[json.JsonValue]?,
     fallback_path: str,
 ) -> json.JsonValue:
+    # Source metadata is derived only from the current authoritative
+    # declaration/source path. Previous descriptors never supply spans or
+    # documentation comments (history-independent generation).
     var source = json.make_object()
-    if base_obj != null:
-        let base_source_opt = unsafe: read(base_obj).get_object("source")
-        match base_source_opt:
-            Option.some as base_source:
-                let keys = array[str, 6]("path", "line", "column", "end_line", "end_column", "doc")
-                var index: ptr_uint = 0
-                while index < 6:
-                    let key = keys[index]
-                    let value = unsafe: read(base_source.value).get(key)
-                    if value != null:
-                        source.set(key, unsafe: read(value).clone())
-                    index += 1
-            Option.none:
-                pass
     let decl_source_opt = unsafe: read(decl).get_object("source")
     match decl_source_opt:
         Option.some as decl_source:
-            let keys = array[str, 5]("path", "line", "column", "end_line", "end_column")
+            let keys = array[str, 6]("path", "line", "column", "end_line", "end_column", "doc")
             var index: ptr_uint = 0
-            while index < 5:
+            while index < 6:
                 let key = keys[index]
                 let value = unsafe: read(decl_source.value).get(key)
                 if value != null:
@@ -924,20 +950,18 @@ function copy_source(
     return source
 
 
-function int_or_zero_from_object(obj: ptr[json.JsonValue], key: str) -> long:
-    match unsafe: read(obj).get_int(key):
-        Option.some as value:
-            return value.value
-        Option.none:
-            return 0
-
-
-function bool_or_from_object(obj: ptr[json.JsonValue], key: str, fallback: bool) -> bool:
-    match unsafe: read(obj).get_bool(key):
-        Option.some as value:
-            return value.value
-        Option.none:
-            return fallback
+function copy_optional_string_array(
+    source_obj: ptr[json.JsonValue],
+    key: str,
+    target: ref[json.JsonValue],
+) -> Result[bool, errors.RuntimeError]:
+    let field = unsafe: read(source_obj).get(key)
+    if field == null:
+        return Result[bool, errors.RuntimeError].success(value = true)
+    if not unsafe: read(field).is_array():
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "component requires/conflicts must be arrays")
+    target.set(key, unsafe: read(field).clone())
+    return Result[bool, errors.RuntimeError].success(value = true)
 
 
 function string_or_from_object(obj: ptr[json.JsonValue], key: str, fallback: str) -> string.String:
@@ -946,6 +970,39 @@ function string_or_from_object(obj: ptr[json.JsonValue], key: str, fallback: str
             return string.String.from_str(value.value)
         Option.none:
             return string.String.from_str(fallback)
+
+
+function read_flag_attribute(
+    attrs: ptr[json.JsonValue],
+    attr_name: str,
+    current: ref[bool],
+) -> Option[errors.RuntimeError]:
+    let attr_opt = attr_find(attrs, attr_name)
+    match attr_opt:
+        Option.some as flag_attr:
+            let allowed = array[str, 1]("enabled")
+            match validate_attr_args(flag_attr.value, attr_name, allowed.as_span()):
+                Option.some as issue:
+                    return Option[errors.RuntimeError].some(value = issue.value)
+                Option.none:
+                    pass
+            var has_enabled = false
+            match read_attr_bool(flag_attr.value, "enabled", ref_of(has_enabled), current):
+                Option.some as issue:
+                    return Option[errors.RuntimeError].some(value = issue.value)
+                Option.none:
+                    pass
+            if not has_enabled:
+                var message = string.String.create()
+                message.append(attr_name)
+                message.append(" requires enabled")
+                return Option[errors.RuntimeError].some(value = errors.RuntimeError(
+                    code = string.String.from_str("BOBA_ATTRIBUTE_ARGUMENT"),
+                    message = message,
+                ))
+        Option.none:
+            pass
+    return Option[errors.RuntimeError].none()
 
 
 function descriptor_failure[T](code: str, message: str) -> Result[T, errors.RuntimeError]:
@@ -957,6 +1014,7 @@ public function descriptor_from_declarations(
     inspection_mode: str,
     base_descriptor: ptr[json.JsonValue]?,
     fallback_source_path: str,
+    toolchain_root: str = "",
 ) -> Result[json.JsonValue, errors.RuntimeError]:
     if not unsafe: read(declarations).is_object():
         return descriptor_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "declarations must be an object")
@@ -999,43 +1057,21 @@ public function descriptor_from_declarations(
         Option.none:
             pass
     if cfg_version.len() == 0:
-        let from_base = base_compiler_field(base_descriptor, "version")
-        match from_base:
-            Option.some as value:
-                cfg_version.append(value.value.as_str())
-                value.value.release()
-            Option.none:
-                pass
+        var detected_version = detect_compiler_version()
+        defer: detected_version.release()
+        cfg_version.append(detected_version.as_str())
     if cfg_commit.len() == 0:
-        let from_base = base_compiler_field(base_descriptor, "commit")
-        match from_base:
+        match toolchain_config_value("MT_LANG_COMMIT", toolchain_root):
             Option.some as value:
                 cfg_commit.append(value.value.as_str())
                 value.value.release()
             Option.none:
                 pass
     if cfg_target.len() == 0:
-        let from_base = base_compiler_field(base_descriptor, "target")
-        match from_base:
+        match toolchain_config_value("MT_LANG_TARGET", toolchain_root):
             Option.some as value:
                 cfg_target.append(value.value.as_str())
                 value.value.release()
-            Option.none:
-                pass
-    if cfg_version.len() == 0:
-        var detected_version = detect_compiler_version()
-        defer: detected_version.release()
-        cfg_version.append(detected_version.as_str())
-    if cfg_commit.len() == 0:
-        match env_mod.get("MT_LANG_COMMIT"):
-            Option.some as value:
-                cfg_commit.append(value.value)
-            Option.none:
-                pass
-    if cfg_target.len() == 0:
-        match env_mod.get("MT_LANG_TARGET"):
-            Option.some as value:
-                cfg_target.append(value.value)
             Option.none:
                 cfg_target.append("linux-x86_64")
     compiler_obj.set_string("version", cfg_version.as_str())
@@ -1049,9 +1085,7 @@ public function descriptor_from_declarations(
     defer:
         if not generator_attached:
             generator_obj.release()
-    var gen_version = base_generator_version(base_descriptor)
-    defer: gen_version.release()
-    generator_obj.set_string("version", gen_version.as_str())
+    generator_obj.set_string("version", "1")
     root.set("generator", generator_obj)
     generator_attached = true
     var out_components = json.make_array()
@@ -1126,11 +1160,7 @@ public function descriptor_from_declarations(
             Option.none:
                 pass
         if not has_label:
-            comp_label.release()
-            if base_comp != null:
-                comp_label = string_or_from_object(base_comp, "label", comp_name.as_str())
-            else:
-                comp_label = string.String.from_str(comp_name.as_str())
+            comp_label.assign(comp_name.as_str())
         var comp_description = string.String.create()
         defer: comp_description.release()
         var has_desc = false
@@ -1139,17 +1169,8 @@ public function descriptor_from_declarations(
                 return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
             Option.none:
                 pass
-        if not has_desc:
-            comp_description.release()
-            if base_comp != null:
-                comp_description = string_or_from_object(base_comp, "description", "")
-            else:
-                comp_description = string.String.create()
         var comp_version: long = 1
         var has_version = false
-        let base_version = if base_comp != null: int_or_zero_from_object(base_comp, "version") else: 0
-        if base_version > 0:
-            comp_version = base_version
         match read_attr_int(comp_attr, "version", ref_of(has_version), ref_of(comp_version)):
             Option.some as issue:
                 return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
@@ -1157,7 +1178,7 @@ public function descriptor_from_declarations(
                 pass
         if comp_version < 1:
             return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "component version must be >= 1")
-        var comp_custom = if base_comp != null: bool_or_from_object(base_comp, "custom_validation", false) else: false
+        var comp_custom = false
         var has_custom = false
         match read_attr_bool(comp_attr, "custom_validation", ref_of(has_custom), ref_of(comp_custom)):
             Option.some as issue:
@@ -1175,20 +1196,11 @@ public function descriptor_from_declarations(
         out_component.set_string("description", comp_description.as_str())
         out_component.set_int("version", comp_version)
         out_component.set_bool("custom_validation", comp_custom)
-        if base_comp != null:
-            let reqs_opt = unsafe: read(base_comp).get_array("requires")
-            match reqs_opt:
-                Option.some as reqs_payload:
-                    out_component.set("requires", unsafe: read(reqs_payload.value).clone())
-                Option.none:
-                    pass
-            let confs_opt = unsafe: read(base_comp).get_array("conflicts")
-            match confs_opt:
-                Option.some as confs_payload:
-                    out_component.set("conflicts", unsafe: read(confs_payload.value).clone())
-                Option.none:
-                    pass
-        out_component.set("source", copy_source(decl_comp, base_comp, fallback_source_path))
+        let req_copy = try copy_optional_string_array(decl_comp, "requires", ref_of(out_component))
+        let _ = req_copy
+        let conf_copy = try copy_optional_string_array(decl_comp, "conflicts", ref_of(out_component))
+        let _ = conf_copy
+        out_component.set("source", copy_source(decl_comp, fallback_source_path))
         var out_fields = json.make_array()
         var fields_attached = false
         defer:
@@ -1305,11 +1317,7 @@ public function descriptor_from_declarations(
                         Option.none:
                             pass
                     if not has_flabel:
-                        field_label.release()
-                        if base_field != null:
-                            field_label = string_or_from_object(base_field, "label", field_id.as_str())
-                        else:
-                            field_label = string.String.from_str(field_id.as_str())
+                        field_label.assign(field_id.as_str())
                     var field_desc = string.String.create()
                     defer: field_desc.release()
                     var has_fdesc = false
@@ -1318,12 +1326,6 @@ public function descriptor_from_declarations(
                             return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
                         Option.none:
                             pass
-                    if not has_fdesc:
-                        field_desc.release()
-                        if base_field != null:
-                            field_desc = string_or_from_object(base_field, "description", "")
-                        else:
-                            field_desc = string.String.create()
                     var field_units = string.String.create()
                     defer: field_units.release()
                     var has_funits = false
@@ -1332,13 +1334,7 @@ public function descriptor_from_declarations(
                             return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
                         Option.none:
                             pass
-                    if not has_funits:
-                        field_units.release()
-                        if base_field != null:
-                            field_units = string_or_from_object(base_field, "units", "")
-                        else:
-                            field_units = string.String.create()
-                    var field_editable = if base_field != null: bool_or_from_object(base_field, "editable", true) else: true
+                    var field_editable = true
                     let editable_attr = attr_find(f_attrs, "boba_editable")
                     match editable_attr:
                         Option.some as ea:
@@ -1358,6 +1354,24 @@ public function descriptor_from_declarations(
                                 return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_editable requires enabled")
                         Option.none:
                             pass
+                    var field_persistent = true
+                    match read_flag_attribute(f_attrs, "boba_persistent", ref_of(field_persistent)):
+                        Option.some as issue:
+                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                        Option.none:
+                            pass
+                    var field_transient = false
+                    match read_flag_attribute(f_attrs, "boba_transient", ref_of(field_transient)):
+                        Option.some as issue:
+                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                        Option.none:
+                            pass
+                    var field_sensitive = false
+                    match read_flag_attribute(f_attrs, "boba_sensitive", ref_of(field_sensitive)):
+                        Option.some as issue:
+                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                        Option.none:
+                            pass
                     var out_field = json.make_object()
                     var field_pushed = false
                     defer:
@@ -1371,12 +1385,9 @@ public function descriptor_from_declarations(
                         out_field.set_string("units", field_units.as_str())
                     out_field.set_string("kind", field_kind.as_str())
                     out_field.set_bool("editable", field_editable)
-                    var base_persistent = if base_field != null: bool_or_from_object(base_field, "persistent", true) else: true
-                    var base_transient = if base_field != null: bool_or_from_object(base_field, "transient", false) else: false
-                    var base_sensitive = if base_field != null: bool_or_from_object(base_field, "sensitive", false) else: false
-                    out_field.set_bool("persistent", base_persistent)
-                    out_field.set_bool("transient", base_transient)
-                    out_field.set_bool("sensitive", base_sensitive)
+                    out_field.set_bool("persistent", field_persistent)
+                    out_field.set_bool("transient", field_transient)
+                    out_field.set_bool("sensitive", field_sensitive)
                     let range_attr = attr_find(f_attrs, "boba_range")
                     match range_attr:
                         Option.some as ra:
@@ -1410,10 +1421,10 @@ public function descriptor_from_declarations(
                             out_field.set_int("max", max_value)
                         Option.none:
                             pass
-                    if base_field != null:
-                        let choices_opt = unsafe: read(base_field).get("choices")
-                        if choices_opt != null and field_kind.as_str().equal("enum"):
-                            out_field.set("choices", unsafe: read(choices_opt).clone())
+                    if field_kind.as_str().equal("enum"):
+                        let decl_choices = unsafe: read(decl_field).get("choices")
+                        if decl_choices != null:
+                            out_field.set("choices", unsafe: read(decl_choices).clone())
                     var default_count = 0
                     var default_value = json.make_null()
                     var default_has = false
@@ -1499,17 +1510,11 @@ public function descriptor_from_declarations(
                     if default_count > 1:
                         default_value.release()
                         return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "field declares multiple defaults")
-                    if not default_has and base_field != null:
-                        let base_default = unsafe: read(base_field).get("default")
-                        if base_default != null:
-                            default_value.release()
-                            default_value = unsafe: read(base_default).clone()
-                            default_has = true
                     if default_has:
                         out_field.set("default", default_value)
                     else:
                         default_value.release()
-                    out_field.set("source", copy_source(decl_field, base_field, fallback_source_path))
+                    out_field.set("source", copy_source(decl_field, fallback_source_path))
                     out_fields.push(out_field)
                     field_pushed = true
                     findex += 1
@@ -1574,7 +1579,6 @@ public function descriptor_from_declarations(
     defer:
         if not actions_attached:
             out_actions.release()
-    var actions_from_decl = false
     let decl_actions_opt = unsafe: read(declarations).get_array("actions")
     match decl_actions_opt:
         Option.some as decl_actions:
@@ -1642,19 +1646,9 @@ public function descriptor_from_declarations(
                 action_obj.set_string("label", action_label.as_str())
                 action_obj.set_string("description", action_desc.as_str())
                 out_actions.push(action_obj)
-                actions_from_decl = true
                 aindex += 1
         Option.none:
             pass
-    if not actions_from_decl and base_descriptor != null:
-        let base_actions = unsafe: read(base_descriptor).get_array("actions")
-        match base_actions:
-            Option.some as ap:
-                out_actions.release()
-                out_actions = unsafe: read(ap.value).clone()
-            Option.none:
-                out_actions.release()
-                out_actions = json.make_array()
     if out_actions.array_len() > 0:
         root.set("actions", out_actions)
         actions_attached = true

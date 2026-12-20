@@ -64,6 +64,13 @@ public function check_adapter_manifest(project: ref[project_mod.Project]) -> Res
         Option.some as value_s:
             if not value_s.value.equal(project.schema_fingerprint.as_str()):
                 return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "adapter manifest is stale for the current schema; run generate")
+    let checked_impl = try check_manifest_string(
+        ptr_of(root),
+        "implementation_fingerprint",
+        project.implementation_fingerprint.as_str(),
+        "adapter manifest game implementation sources are stale; run generate and rebuild the runner",
+    )
+    let _ = checked_impl
     match runner_opt:
         Option.none:
             return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "adapter manifest lacks runner fingerprint")
@@ -312,7 +319,7 @@ public function invoke_runner(
                         response.release()
                         return doc_util.fail[json.JsonValue](
                             "BOBA_RUNNER_MISMATCH",
-                            "runner build identity is stale; regenerate the adapter and rebuild the runner",
+                            "runner build identity is stale; rebuild the runner after regenerating the adapter",
                         )
                 Option.none:
                     response.release()

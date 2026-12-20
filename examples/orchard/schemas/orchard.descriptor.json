@@ -45,10 +45,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 10,
-            "end_line": 21,
-            "line": 21,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -66,10 +66,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 7,
-            "end_line": 26,
-            "line": 26,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -79,11 +79,10 @@
       "label": "Grid Cell",
       "name": "GridCell",
       "source": {
-        "column": 15,
-        "doc": "Grid cell occupied by a moving entity.",
-        "end_column": 22,
-        "end_line": 16,
-        "line": 16,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/orchard/schema.mt"
       },
       "version": 1
@@ -105,10 +104,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 9,
-            "end_line": 35,
-            "line": 35,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -126,10 +125,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 12,
-            "end_line": 40,
-            "line": 40,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -139,11 +138,10 @@
       "label": "Basket",
       "name": "Basket",
       "source": {
-        "column": 15,
-        "doc": "Courier basket state.",
-        "end_column": 20,
-        "end_line": 30,
-        "line": 30,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/orchard/schema.mt"
       },
       "version": 1
@@ -165,10 +163,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 9,
-            "end_line": 49,
-            "line": 49,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -186,10 +184,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 12,
-            "end_line": 54,
-            "line": 54,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -199,11 +197,10 @@
       "label": "Orchard Rules",
       "name": "OrchardRules",
       "source": {
-        "column": 15,
-        "doc": "Shared immutable orchard definition.",
-        "end_column": 26,
-        "end_line": 44,
-        "line": 44,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/orchard/schema.mt"
       },
       "version": 1
@@ -225,10 +222,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 13,
-            "end_line": 63,
-            "line": 63,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -246,10 +243,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 20,
-            "end_line": 68,
-            "line": 68,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -259,11 +256,10 @@
       "label": "Delivery Progress",
       "name": "DeliveryProgress",
       "source": {
-        "column": 15,
-        "doc": "Mutable delivery progress local to one World.",
-        "end_column": 30,
-        "end_line": 58,
-        "line": 58,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/orchard/schema.mt"
       },
       "version": 1
@@ -283,10 +279,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 17,
-            "end_line": 76,
-            "line": 76,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -302,10 +298,10 @@
           "persistent": true,
           "sensitive": false,
           "source": {
-            "column": 5,
-            "end_column": 11,
-            "end_line": 80,
-            "line": 80,
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
             "path": "src/orchard/schema.mt"
           },
           "transient": false
@@ -315,11 +311,10 @@
       "label": "Courier Input",
       "name": "CourierInput",
       "source": {
-        "column": 15,
-        "doc": "Optional interactive input behavior and display metadata.",
-        "end_column": 26,
-        "end_line": 72,
-        "line": 72,
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
         "path": "src/orchard/schema.mt"
       },
       "version": 1

@@ -46,10 +46,19 @@ semantic order.
 
 Descriptions, labels, units, and source spans are kept separate from saved
 document compatibility. `schema_fingerprint` excludes display-only/source
-metadata; `runner_fingerprint` includes the typing/binding surface and
-generator/toolchain inputs. A display-only descriptor change does not
-invalidate saved documents, while binding or constraint changes require
-regenerating and rebuilding the runner.
+metadata; `runner_fingerprint` is the executable build identity and includes
+the typing/binding surface, generated adapter inputs, game/imported source
+content, transitive path-dependency/runtime source content, package build
+configuration, generator, and compiler/toolchain inputs. A display-only
+descriptor change does not invalidate saved documents, while binding,
+constraint, or implementation source changes require regenerating the game
+adapter and rebuilding the game runner. Previous descriptors are never used
+as metadata fallbacks: effective metadata comes only from current source
+declarations/attributes, documented defaults, and toolchain configuration
+(previous descriptors are retained solely for explicit stable-ID/kind/staleness
+compatibility diagnostics). Legacy AST mode emits current source paths with
+zero spans and no documentation comments; documentation comments require a
+future compiler inspection surface.
 
 ## Snapshot vs save files
 
