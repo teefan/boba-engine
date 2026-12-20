@@ -11,6 +11,7 @@ import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
+import boba.dev.resource_ops as resource_ops
 import boba.dev.runtime_ops as runtime_ops
 import boba.dev.state as state_mod
 import boba.runtime.errors as errors
@@ -346,6 +347,18 @@ public function dispatch_request(
     else if op_def.id == "scene.instance.make_unique":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), composition_ops.handle_scene_instance_make_unique(ref_of(project), ref_of(meta)))
 
+    else if op_def.id == "resource.list":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_list(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.inspect":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_inspect(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.references":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_references(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.impact":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_impact(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.field.set":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_field_set(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.override.revert":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_override_revert(ref_of(project), ref_of(meta)))
     else if op_def.id == "history.undo":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), authoring.handle_history_undo(ref_of(project), ref_of(meta)))
     else if op_def.id == "runtime.legal_actions":

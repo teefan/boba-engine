@@ -8,6 +8,7 @@ import std.vec as vec
 import boba.runtime.errors as errors
 import boba.runtime.events as events_mod
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
 import boba.runtime.world as world_mod
@@ -43,19 +44,51 @@ function create_world(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
     seed: long,
+    resources: ptr[resource_mod.ResourceCatalog],
 ) -> Result[world_mod.World, errors.RuntimeError]:
+    var expected_fp = string.String.create()
+    defer: expected_fp.release()
+    match unsafe: read(root).get_string("expected_resources_fingerprint"):
+        Option.some as expected:
+            expected_fp.append(expected.value)
+        Option.none:
+            pass
     let snapshot_field = unsafe: read(root).get("start_snapshot")
     if snapshot_field != null:
         if not unsafe: read(snapshot_field).is_object():
             return Result[world_mod.World, errors.RuntimeError].failure(
                 error = errors.make_runtime_error("BOBA_RUNNER_REQUEST", "start_snapshot must be an object"),
             )
+        match unsafe: read(snapshot_field).get_string("resources_fingerprint"):
+            Option.some as snap_fp:
+                if expected_fp.len > 0 and not snap_fp.value.equal(expected_fp.as_str()):
+                    return Result[world_mod.World, errors.RuntimeError].failure(
+                        error = errors.make_runtime_error(
+                            "BOBA_STALE_RESOURCE_SNAPSHOT",
+                            "start_snapshot was produced with different resource content; rerun from a fresh state",
+                        ),
+                    )
+            Option.none:
+                pass
+        let snapshot_refs_ok = resource_mod.validate_snapshot_resource_references(
+            snapshot_field, resources, registry,
+        ) else as failure:
+            return Result[world_mod.World, errors.RuntimeError].failure(error = failure)
+        let _ = snapshot_refs_ok
         var snapshot = world_mod.snapshot_from_json(snapshot_field, registry) else as failure:
             return Result[world_mod.World, errors.RuntimeError].failure(error = failure)
         var restored = world_mod.restore_world_from_snapshot(snapshot, registry) else as failure:
             snapshot.release()
             return Result[world_mod.World, errors.RuntimeError].failure(error = failure)
         snapshot.release()
+        match restored.attach_resource_catalog(resources):
+            Result.success:
+                pass
+            Result.failure as failure:
+                restored.release()
+                return Result[world_mod.World, errors.RuntimeError].failure(error = failure.error)
+        if expected_fp.len > 0:
+            restored.set_resources_fingerprint(expected_fp.as_str())
         return Result[world_mod.World, errors.RuntimeError].success(value = restored)
     let scene_field = unsafe: read(root).get("scene") else:
         return Result[world_mod.World, errors.RuntimeError].failure(
@@ -67,8 +100,23 @@ function create_world(
         )
     var doc = scene_mod.parse_scene_document(scene_field, registry) else as failure:
         return Result[world_mod.World, errors.RuntimeError].failure(error = failure)
+    let scene_refs_ok = resource_mod.validate_scene_resource_references(
+        doc, resources, registry,
+    ) else as failure:
+        doc.release()
+        return Result[world_mod.World, errors.RuntimeError].failure(error = failure)
+    let _ = scene_refs_ok
     var world = world_mod.World.create(registry)
     world.seed_rng(ulong<-seed)
+    match world.attach_resource_catalog(resources):
+        Result.success:
+            pass
+        Result.failure as failure:
+            doc.release()
+            world.release()
+            return Result[world_mod.World, errors.RuntimeError].failure(error = failure.error)
+    if expected_fp.len > 0:
+        world.set_resources_fingerprint(expected_fp.as_str())
     match world.instantiate_scene(doc):
         Result.success:
             doc.release()
@@ -104,6 +152,7 @@ function action_id_at(actions: ptr[json.JsonValue], index: ptr_uint) -> Result[s
 function handle_simulate(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
+    resources: ptr[resource_mod.ResourceCatalog],
 ) -> json.JsonValue:
     let seed_value = match unsafe: read(root).get_int("seed"):
         Option.some as s: s.value
@@ -119,7 +168,7 @@ function handle_simulate(
             pass
     let actions = unsafe: read(root).get_array("actions") else:
         return error_response("BOBA_RUNNER_REQUEST", "actions array is required")
-    var world = create_world(root, registry, seed_value) else as failure:
+    var world = create_world(root, registry, seed_value, resources) else as failure:
         var response = error_response(failure.code.as_str(), failure.message.as_str())
         failure.release()
         return response
@@ -193,8 +242,9 @@ function handle_simulate(
 function handle_validate(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
+    resources: ptr[resource_mod.ResourceCatalog],
 ) -> json.JsonValue:
-    var world = create_world(root, registry, 0) else as failure:
+    var world = create_world(root, registry, 0, resources) else as failure:
         var response = error_response(failure.code.as_str(), failure.message.as_str())
         failure.release()
         return response
@@ -214,11 +264,12 @@ function handle_validate(
 function handle_legal_actions(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
+    resources: ptr[resource_mod.ResourceCatalog],
 ) -> json.JsonValue:
     let seed_value = match unsafe: read(root).get_int("seed"):
         Option.some as s: s.value
         Option.none: 0
-    var world = create_world(root, registry, seed_value) else as failure:
+    var world = create_world(root, registry, seed_value, resources) else as failure:
         var response = error_response(failure.code.as_str(), failure.message.as_str())
         failure.release()
         return response
@@ -283,13 +334,52 @@ function handle_request(root: ptr[json.JsonValue]) -> json.JsonValue:
                 return error_response("BOBA_RUNNER_MISMATCH", "runner build identity is stale")
         Option.none:
             return error_response("BOBA_RUNNER_REQUEST", "missing expected_runner_fingerprint")
+    var resources = resource_mod.ResourceCatalog.create()
+    defer: resources.release()
+    var has_resource_identity = false
+    var resource_fp_text = string.String.create()
+    defer: resource_fp_text.release()
+    let resources_field = unsafe: read(root).get("resources")
+    if resources_field != null:
+        if not unsafe: read(resources_field).is_object():
+            return error_response("BOBA_RUNNER_REQUEST", "resources snapshot must be an object")
+        var parsed_resources = resource_mod.resource_catalog_from_snapshot(
+            resources_field, ptr_of(registry),
+        ) else as failure:
+            var response = error_response(failure.code.as_str(), failure.message.as_str())
+            failure.release()
+            return response
+        resources.release()
+        resources = parsed_resources
+        var fp = resource_mod.resource_snapshot_fingerprint(resources_field)
+        resource_fp_text.append(fp.as_str())
+        fp.release()
+        has_resource_identity = true
+    let expected_resources_opt = unsafe: read(root).get_string("expected_resources_fingerprint")
+    match expected_resources_opt:
+        Option.some as expected:
+            if not has_resource_identity:
+                return error_response("BOBA_RUNNER_REQUEST", "expected resources fingerprint requires resources snapshot")
+            if not expected.value.equal(resource_fp_text.as_str()):
+                var mismatch = error_response("BOBA_RUNNER_MISMATCH", "resource snapshot fingerprint mismatch")
+                mismatch.set_string("resources_fingerprint", resource_fp_text.as_str())
+                return mismatch
+        Option.none:
+            if unsafe: read(root).get("expected_resources_fingerprint") != null:
+                return error_response("BOBA_RUNNER_REQUEST", "expected_resources_fingerprint must be a string")
+    var response = error_response("BOBA_RUNNER_OP", "unsupported runner operation")
     if op.equal("simulate"):
-        return handle_simulate(root, ptr_of(registry))
-    if op.equal("validate"):
-        return handle_validate(root, ptr_of(registry))
-    if op.equal("legal_actions"):
-        return handle_legal_actions(root, ptr_of(registry))
-    return error_response("BOBA_RUNNER_OP", "unsupported runner operation")
+        response.release()
+        response = handle_simulate(root, ptr_of(registry), ptr_of(resources))
+    else if op.equal("validate"):
+        response.release()
+        response = handle_validate(root, ptr_of(registry), ptr_of(resources))
+    else if op.equal("legal_actions"):
+        response.release()
+        response = handle_legal_actions(root, ptr_of(registry), ptr_of(resources))
+    if has_resource_identity:
+        response.set_string("resources_fingerprint", resource_fp_text.as_str())
+    return response
 
 
 function main(args: span[str]) -> int:

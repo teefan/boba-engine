@@ -209,6 +209,15 @@ public function invoke_runner(
 ) -> Result[json.JsonValue, errors.RuntimeError]:
     var request_owned = request_payload
     defer: request_owned.release()
+    var expected_resources_fp = string.String.create()
+    defer: expected_resources_fp.release()
+    var has_expected_resources = false
+    match unsafe: read(ptr_of(request_owned)).get_string("expected_resources_fingerprint"):
+        Option.some as rfp:
+            expected_resources_fp.append(rfp.value)
+            has_expected_resources = true
+        Option.none:
+            pass
     let manifest_check = try check_adapter_manifest(ref_of(project))
     let _ = manifest_check
     var runner_path = string.String.create()
@@ -327,6 +336,21 @@ public function invoke_runner(
                 Option.none:
                     response.release()
                     return doc_util.fail[json.JsonValue]("BOBA_RUNNER_MISMATCH", "runner response lacks schema fingerprint")
+            if has_expected_resources:
+                match unsafe: read(ptr_of(response)).get_string("resources_fingerprint"):
+                    Option.some as rsfp:
+                        if not rsfp.value.equal(expected_resources_fp.as_str()):
+                            response.release()
+                            return doc_util.fail[json.JsonValue](
+                                "BOBA_RUNNER_MISMATCH",
+                                "runner resource snapshot identity does not match the selected catalog view",
+                            )
+                    Option.none:
+                        response.release()
+                        return doc_util.fail[json.JsonValue](
+                            "BOBA_RUNNER_MISMATCH",
+                            "runner response lacks resources fingerprint",
+                        )
             let ok_opt = unsafe: read(ptr_of(response)).get_bool("ok")
             let ok = match ok_opt:
                 Option.some as b: b.value

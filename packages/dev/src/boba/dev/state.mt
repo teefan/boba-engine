@@ -12,6 +12,7 @@ import boba.dev.io_util as io_util
 import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
 import boba.runtime.value as value_mod
@@ -64,6 +65,18 @@ public struct DraftDocument:
     edit_after: json.JsonValue
 
 
+public struct DraftResource:
+    path: string.String
+    resource_id: string.String
+    base_hash: string.String
+    base_doc: resource_mod.AuthoredResource
+    current_doc: resource_mod.AuthoredResource
+    edit_kind: string.String
+    edit_address: json.JsonValue
+    edit_before: json.JsonValue
+    edit_after: json.JsonValue
+
+
 public struct Draft:
     id: string.String
     owner: string.String
@@ -72,6 +85,7 @@ public struct Draft:
     base_runner_fingerprint: string.String
     version: long
     documents: vec.Vec[DraftDocument]
+    resources: vec.Vec[DraftResource]
 
 
 public struct DraftStore:
@@ -164,6 +178,19 @@ extending DraftDocument:
         this.edit_after.release()
 
 
+extending DraftResource:
+    public editable function release() -> void:
+        this.path.release()
+        this.resource_id.release()
+        this.base_hash.release()
+        this.base_doc.release()
+        this.current_doc.release()
+        this.edit_kind.release()
+        this.edit_address.release()
+        this.edit_before.release()
+        this.edit_after.release()
+
+
 extending Draft:
     public editable function release() -> void:
         this.id.release()
@@ -178,6 +205,13 @@ extending Draft:
             unsafe: read(item).release()
             index += 1
         this.documents.release()
+        index = 0
+        while index < this.resources.len():
+            let item = this.resources.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.resources.release()
 
 
 extending DraftStore:
@@ -309,6 +343,10 @@ public function field_value_to_json(item: value_mod.FieldValue) -> json.JsonValu
             return json.make_float(item.float_value)
         value_mod.FieldKind.text:
             return json.make_string_copy(item.text_value.as_str())
+        value_mod.FieldKind.reference:
+            var ref_obj = json.make_object()
+            ref_obj.set_string("$asset", item.text_value.as_str())
+            return ref_obj
     return json.make_null()
 
 
@@ -455,16 +493,34 @@ function parse_state_json(
                 if rec.before_document.kind == json.JsonKind.null_ or rec.after_document.kind == json.JsonKind.null_:
                     rec.release()
                     return history_corrupt[ProjectState]("history document forms must be complete")
-                var before_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.before_document), registry) else as failure:
-                    var message = failure.message
-                    rec.release()
-                    return history_corrupt[ProjectState](message.as_str())
-                before_doc_parsed.release()
-                var after_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.after_document), registry) else as failure:
-                    var message = failure.message
-                    rec.release()
-                    return history_corrupt[ProjectState](message.as_str())
-                after_doc_parsed.release()
+                var before_format = ""
+                match rec.before_document.get_string("format"):
+                    Option.some as fv:
+                        before_format = fv.value
+                    Option.none:
+                        pass
+                if before_format.equal(resource_mod.RESOURCE_FORMAT):
+                    var before_res = resource_mod.parse_resource_document_authored(ptr_of(rec.before_document), registry) else as failure:
+                        var message = failure.message
+                        rec.release()
+                        return history_corrupt[ProjectState](message.as_str())
+                    before_res.release()
+                    var after_res = resource_mod.parse_resource_document_authored(ptr_of(rec.after_document), registry) else as failure:
+                        var message = failure.message
+                        rec.release()
+                        return history_corrupt[ProjectState](message.as_str())
+                    after_res.release()
+                else:
+                    var before_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.before_document), registry) else as failure:
+                        var message = failure.message
+                        rec.release()
+                        return history_corrupt[ProjectState](message.as_str())
+                    before_doc_parsed.release()
+                    var after_doc_parsed = composition.parse_scene_document_authored(ptr_of(rec.after_document), registry) else as failure:
+                        var message = failure.message
+                        rec.release()
+                        return history_corrupt[ProjectState](message.as_str())
+                    after_doc_parsed.release()
             else:
                 let before_ptr = unsafe: read(item).get("before")
                 let after_ptr = unsafe: read(item).get("after")
@@ -645,6 +701,87 @@ function draft_document_to_json(item: DraftDocument) -> json.JsonValue:
     return obj
 
 
+function draft_resource_to_json(item: DraftResource) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_string("path", item.path.as_str())
+    obj.set_string("resource_id", item.resource_id.as_str())
+    obj.set_string("base_hash", item.base_hash.as_str())
+    obj.set("base", resource_mod.resource_document_to_json(item.base_doc))
+    obj.set("current", resource_mod.resource_document_to_json(item.current_doc))
+    if item.edit_kind.len > 0:
+        obj.set_string("edit_kind", item.edit_kind.as_str())
+        obj.set("edit_address", item.edit_address.clone())
+        obj.set("edit_before", item.edit_before.clone())
+        obj.set("edit_after", item.edit_after.clone())
+    return obj
+
+
+function parse_draft_resource(
+    obj: ptr[json.JsonValue],
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[DraftResource, errors.RuntimeError]:
+    let keys = array[str, 9](
+        "path", "resource_id", "base_hash", "base", "current",
+        "edit_kind", "edit_address", "edit_before", "edit_after",
+    )
+    match doc_util.check_allowed_keys(obj, keys.as_span(), "draft resource"):
+        Option.some as issue:
+            return Result[DraftResource, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
+            pass
+    var path = try doc_util.req_string(obj, "path", "draft resource")
+    var resource_id = try doc_util.req_string(obj, "resource_id", "draft resource")
+    var base_hash = try doc_util.req_string(obj, "base_hash", "draft resource")
+    let base_ptr = unsafe: read(obj).get_object("base") else:
+        path.release()
+        resource_id.release()
+        base_hash.release()
+        return doc_util.fail[DraftResource]("BOBA_DOCUMENT_FIELD", "draft resource requires base document")
+    let current_ptr = unsafe: read(obj).get_object("current") else:
+        path.release()
+        resource_id.release()
+        base_hash.release()
+        return doc_util.fail[DraftResource]("BOBA_DOCUMENT_FIELD", "draft resource requires current document")
+    var base_doc = resource_mod.parse_resource_document_authored(base_ptr, registry) else as failure:
+        path.release()
+        resource_id.release()
+        base_hash.release()
+        return Result[DraftResource, errors.RuntimeError].failure(error = failure)
+    var current_doc = resource_mod.parse_resource_document_authored(current_ptr, registry) else as failure:
+        path.release()
+        resource_id.release()
+        base_hash.release()
+        base_doc.release()
+        return Result[DraftResource, errors.RuntimeError].failure(error = failure)
+    var edit_kind = try doc_util.opt_string(obj, "edit_kind", "")
+    var edit_address = json.make_null()
+    var edit_before = json.make_null()
+    var edit_after = json.make_null()
+    let address_field = unsafe: read(obj).get("edit_address")
+    if address_field != null:
+        edit_address.release()
+        edit_address = unsafe: read(address_field).clone()
+    let before_field = unsafe: read(obj).get("edit_before")
+    if before_field != null:
+        edit_before.release()
+        edit_before = unsafe: read(before_field).clone()
+    let after_field = unsafe: read(obj).get("edit_after")
+    if after_field != null:
+        edit_after.release()
+        edit_after = unsafe: read(after_field).clone()
+    return Result[DraftResource, errors.RuntimeError].success(value = DraftResource(
+        path = path,
+        resource_id = resource_id,
+        base_hash = base_hash,
+        base_doc = base_doc,
+        current_doc = current_doc,
+        edit_kind = edit_kind,
+        edit_address = edit_address,
+        edit_before = edit_before,
+        edit_after = edit_after,
+    ))
+
+
 function draft_to_json(item: Draft) -> json.JsonValue:
     var obj = json.make_object()
     obj.set_string("id", item.id.as_str())
@@ -661,6 +798,14 @@ function draft_to_json(item: Draft) -> json.JsonValue:
         docs.push(draft_document_to_json(unsafe: read(doc_ptr)))
         index += 1
     obj.set("documents", docs)
+    var resources = json.make_array()
+    index = 0
+    while index < item.resources.len():
+        let res_ptr = item.resources.get(index) else:
+            break
+        resources.push(draft_resource_to_json(unsafe: read(res_ptr)))
+        index += 1
+    obj.set("resources", resources)
     return obj
 
 
@@ -773,9 +918,9 @@ public function load_drafts(
     while index < unsafe: read(drafts_array).array_len():
         let item = unsafe: read(drafts_array).array_get(index) else:
             break
-        var dkeys = array[str, 7](
+        var dkeys = array[str, 8](
             "id", "owner", "base_revision", "base_schema_fingerprint",
-            "base_runner_fingerprint", "version", "documents",
+            "base_runner_fingerprint", "version", "documents", "resources",
         )
         match doc_util.check_allowed_keys(item, dkeys.as_span(), "draft"):
             Option.some as issue:
@@ -790,6 +935,7 @@ public function load_drafts(
             base_runner_fingerprint = try doc_util.req_string(item, "base_runner_fingerprint", "draft"),
             version = try doc_util.opt_int(item, "version", 0),
             documents = vec.Vec[DraftDocument].create(),
+            resources = vec.Vec[DraftResource].create(),
         )
         let docs_field = unsafe: read(item).get("documents")
         if docs_field != null:
@@ -805,6 +951,20 @@ public function load_drafts(
                     return Result[DraftStore, errors.RuntimeError].failure(error = failure)
                 draft.documents.push(draft_doc)
                 dindex += 1
+        let resources_field = unsafe: read(item).get("resources")
+        if resources_field != null:
+            if not unsafe: read(resources_field).is_array():
+                draft.release()
+                return doc_util.fail[DraftStore]("BOBA_DOCUMENT_TYPE", "draft resources must be an array")
+            var rindex: ptr_uint = 0
+            while rindex < unsafe: read(resources_field).array_len():
+                let rit = unsafe: read(resources_field).array_get(rindex) else:
+                    break
+                var draft_res = parse_draft_resource(rit, registry) else as failure:
+                    draft.release()
+                    return Result[DraftStore, errors.RuntimeError].failure(error = failure)
+                draft.resources.push(draft_res)
+                rindex += 1
         store.drafts.push(draft)
         index += 1
     completed = true

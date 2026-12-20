@@ -8,6 +8,7 @@ import boba.dev.compiler_reader as compiler_reader
 import boba.dev.doc_util as doc_util
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
+import boba.dev.resource_model as resource_model
 import boba.dev.runner_client as runner_client
 import boba.dev.scenario as scenario_mod
 import boba.dev.scene_edits as scene_edits
@@ -41,6 +42,8 @@ function field_to_json(field: schema_mod.FieldDef) -> json.JsonValue:
     obj.set_string("description", field.description.as_str())
     obj.set_string("units", field.units.as_str())
     obj.set_string("kind", value_kind_name(field.kind))
+    if field.kind == value_mod_kind_reference():
+        obj.set_string("reference_type", field.reference_type_id.as_str())
     if field.has_min_int:
         obj.set_int("min", field.min_int)
     if field.has_max_int:
@@ -84,11 +87,17 @@ function value_kind_name(kind: value_mod.FieldKind) -> str:
             return "float"
         value_mod.FieldKind.text:
             return "text"
+        value_mod.FieldKind.reference:
+            return "reference"
     return "unknown"
 
 
 function value_mod_kind_enum() -> value_mod.FieldKind:
     return value_mod.FieldKind.enum_
+
+
+function value_mod_kind_reference() -> value_mod.FieldKind:
+    return value_mod.FieldKind.reference
 
 
 function component_to_json(component: schema_mod.ComponentDef) -> json.JsonValue:
@@ -189,6 +198,9 @@ public function handle_project_summary(
     var scenarios = scenario_mod.load_scenarios(ref_of(project)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: scenario_mod.release_loaded_scenarios(ref_of(scenarios))
+    var loaded_resources = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: resource_model.release_loaded_resources(ref_of(loaded_resources))
     var result = json.make_object()
     result.set_string("id", project.id.as_str())
     result.set_string("name", project.name.as_str())
@@ -214,6 +226,8 @@ public function handle_project_summary(
     formats.push_string("boba.descriptor.v1")
     formats.push_string("boba.scene.v1")
     formats.push_string("boba.scene.v2")
+    formats.push_string("boba.resource.v1")
+    formats.push_string("boba.resources.v1")
     formats.push_string("boba.scenario.v1")
     formats.push_string("boba.snapshot.v1")
     result.set("formats", formats)
@@ -321,6 +335,19 @@ public function handle_project_summary(
         scenario_list.push(so)
         scindex += 1
     result.set("scenarios", scenario_list)
+    var resource_list = json.make_array()
+    var res_list_index: ptr_uint = 0
+    while res_list_index < loaded_resources.len():
+        let rp = loaded_resources.get(res_list_index) else:
+            break
+        let item = unsafe: read(rp)
+        var ro = json.make_object()
+        ro.set_string("id", item.id.as_str())
+        ro.set_string("type", item.authored.type_id.as_str())
+        ro.set_string("path", item.rel_path.as_str())
+        resource_list.push(ro)
+        res_list_index += 1
+    result.set("resources", resource_list)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(),
         st.revision.as_str(),
@@ -343,6 +370,17 @@ public function handle_project_check(
     var scenarios = scenario_mod.load_scenarios(ref_of(project)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: scenario_mod.release_loaded_scenarios(ref_of(scenarios))
+    var loaded_resources = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: resource_model.release_loaded_resources(ref_of(loaded_resources))
+    var resources_valid = true
+    var resource_catalog_res = resource_model.build_committed_resource_catalog(ref_of(project))
+    match resource_catalog_res:
+        Result.success as payload:
+            payload.value.release()
+        Result.failure as failure:
+            failure.error.release()
+            resources_valid = false
     var result = json.make_object()
     result.set_bool("inspection_blocked", project.inspection_blocked)
     result.set_string("inspection_detail", project.inspection_detail.as_str())
@@ -405,6 +443,8 @@ public function handle_project_check(
     result.set_bool("valid", manifest_ok and runner_present)
     result.set_int("scene_count", long<-scenes.len())
     result.set_int("scenario_count", long<-scenarios.len())
+    result.set_int("resource_count", long<-loaded_resources.len())
+    result.set_bool("resources_valid", resources_valid)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(),
         st.revision.as_str(),

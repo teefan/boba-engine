@@ -357,6 +357,8 @@ public function make_simulation_request(
     project: ref[project_mod.Project],
     scene_json: ptr[json.JsonValue]?,
     start_snapshot: ptr[json.JsonValue]?,
+    resource_snapshot: ptr[json.JsonValue]?,
+    resource_fingerprint: str,
     actions: ref[vec.Vec[ScenarioAction]],
     start_index: ptr_uint,
     seed: long,
@@ -368,6 +370,9 @@ public function make_simulation_request(
     request.set("schema", project.descriptor_root.clone())
     request.set_string("expected_schema_fingerprint", project.schema_fingerprint.as_str())
     request.set_string("expected_runner_fingerprint", project.runner_fingerprint.as_str())
+    if resource_snapshot != null and project.schema.resources.len() > 0:
+        request.set("resources", unsafe: read(resource_snapshot).clone())
+        request.set_string("expected_resources_fingerprint", resource_fingerprint)
     if start_snapshot != null:
         request.set("start_snapshot", unsafe: read(start_snapshot).clone())
     else if scene_json != null:
@@ -391,6 +396,8 @@ public function make_simulation_request(
 public function make_validate_request(
     project: ref[project_mod.Project],
     scene_json: ptr[json.JsonValue],
+    resource_snapshot: ptr[json.JsonValue]?,
+    resource_fingerprint: str,
 ) -> json.JsonValue:
     var request = json.make_object()
     request.set_string("protocol", "boba.runner.v1")
@@ -398,6 +405,9 @@ public function make_validate_request(
     request.set("schema", project.descriptor_root.clone())
     request.set_string("expected_schema_fingerprint", project.schema_fingerprint.as_str())
     request.set_string("expected_runner_fingerprint", project.runner_fingerprint.as_str())
+    if resource_snapshot != null and project.schema.resources.len() > 0:
+        request.set("resources", unsafe: read(resource_snapshot).clone())
+        request.set_string("expected_resources_fingerprint", resource_fingerprint)
     request.set("scene", unsafe: read(scene_json).clone())
     return request
 
@@ -580,6 +590,7 @@ public function compute_target_fingerprint(
     draft_transaction: str,
     draft_version: long,
     scenario_hash: str,
+    resource_fingerprint: str = "",
 ) -> string.String:
     var combined = string.String.create()
     defer: combined.release()
@@ -594,6 +605,9 @@ public function compute_target_fingerprint(
     fmt_mod.append_long(ref_of(combined), draft_version)
     combined.push_byte(124)
     combined.append(scenario_hash)
+    if resource_fingerprint.len > 0:
+        combined.push_byte(124)
+        combined.append(resource_fingerprint)
     return io_util.sha256_text(combined.as_str())
 
 
@@ -606,6 +620,8 @@ public function evaluate_scenario(
     draft_transaction: str,
     draft_version: long,
     scenario_hash: str,
+    resource_snapshot: json.JsonValue,
+    resource_fingerprint: str,
 ) -> Result[ScenarioReport, errors.RuntimeError]:
     var scene_json = scene_mod.scene_to_json(unsafe: read(scene_doc))
     defer: scene_json.release()
@@ -613,6 +629,8 @@ public function evaluate_scenario(
         ref_of(project),
         ptr_of(scene_json),
         null,
+        ptr_of(resource_snapshot),
+        resource_fingerprint,
         ref_of(scenario.actions),
         0,
         scenario.seed,
@@ -838,6 +856,8 @@ public function evaluate_scenario(
                         ref_of(project),
                         null,
                         snapshot_state.value,
+                        ptr_of(resource_snapshot),
+                        resource_fingerprint,
                         ref_of(scenario.actions),
                         1,
                         scenario.seed,
@@ -889,12 +909,18 @@ public function evaluate_scenario(
     report.set_string("scenario_hash", scenario_hash)
     report.set_string("schema_fingerprint", project.schema_fingerprint.as_str())
     report.set_string("runner_fingerprint", project.runner_fingerprint.as_str())
+    var effective_resource_fp = ""
+    if project.schema.resources.len() > 0:
+        effective_resource_fp = resource_fingerprint
+    if effective_resource_fp.len > 0:
+        report.set_string("resources_fingerprint", effective_resource_fp)
     var target_fp = compute_target_fingerprint(
         ref_of(project),
         scene_content_hash,
         draft_transaction,
         draft_version,
         scenario_hash,
+        effective_resource_fp,
     )
     report.set_string("target_fingerprint", target_fp.as_str())
     report.set_bool("passed", passed)
@@ -957,6 +983,8 @@ public function evaluate_scenario(
     replay_obj.set_string("scenario_hash", scenario_hash)
     replay_obj.set_string("schema_fingerprint", project.schema_fingerprint.as_str())
     replay_obj.set_string("runner_fingerprint", project.runner_fingerprint.as_str())
+    if effective_resource_fp.len > 0:
+        replay_obj.set_string("resources_fingerprint", effective_resource_fp)
     match rules_opt:
         Option.some as rules_value:
             replay_obj.set_string("rules_version", rules_value.value)

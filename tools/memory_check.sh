@@ -16,6 +16,9 @@ BOBA_STRESS_ITERS=80 ./build/runtime-probe
 echo "== composition repeated-instance bench =="
 BOBA_PROBE_MODE=composition-bench ./build/runtime-probe
 
+echo "== resource load/replace/consumer bench =="
+BOBA_PROBE_MODE=resource-bench ./build/runtime-probe
+
 echo "== Valgrind Memcheck (10 cycles) =="
 TMPDIR_MEM="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_MEM"' EXIT

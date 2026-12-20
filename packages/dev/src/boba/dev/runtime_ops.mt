@@ -9,6 +9,7 @@ import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
+import boba.dev.resource_model as resource_model
 import boba.dev.runner_client as runner_client
 import boba.dev.scenario as scenario_mod
 import boba.dev.state as state_mod
@@ -16,6 +17,7 @@ import boba.dev.target as target_mod
 import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 
 
@@ -24,6 +26,8 @@ struct RuntimeSource:
     has_scene: bool
     snapshot_json: json.JsonValue
     has_snapshot: bool
+    resource_snapshot: json.JsonValue
+    resource_fingerprint: string.String
     revision: string.String
     is_draft: bool
     draft_version: long
@@ -33,6 +37,8 @@ extending RuntimeSource:
     public editable function release() -> void:
         this.scene_json.release()
         this.snapshot_json.release()
+        this.resource_snapshot.release()
+        this.resource_fingerprint.release()
         this.revision.release()
 
 
@@ -51,11 +57,19 @@ function load_runtime_source(
         if not unsafe: read(snapshot_field).is_object():
             st_revision.release()
             return doc_util.fail[RuntimeSource]("BOBA_DOCUMENT_TYPE", "snapshot must be an object")
+        var res_snapshot = resource_model.build_resource_snapshot(
+            ref_of(project), meta.has_transaction, meta.transaction.as_str(),
+        ) else as failure:
+            st_revision.release()
+            return Result[RuntimeSource, errors.RuntimeError].failure(error = failure)
+        var res_fp = resource_mod.resource_snapshot_fingerprint(ptr_of(res_snapshot))
         return Result[RuntimeSource, errors.RuntimeError].success(value = RuntimeSource(
             scene_json = json.make_null(),
             has_scene = false,
             snapshot_json = unsafe: read(snapshot_field).clone(),
             has_snapshot = true,
+            resource_snapshot = res_snapshot,
+            resource_fingerprint = res_fp,
             revision = st_revision,
             is_draft = false,
             draft_version = 0,
@@ -79,12 +93,16 @@ function load_runtime_source(
     defer: target.release()
     var scene_json = scene_mod.scene_to_json(target.resolved.scene)
     var rev = string.String.from_str(target.revision.as_str())
+    var res_snapshot = target.resource_snapshot.clone()
+    var res_fp = string.String.from_str(target.resource_fingerprint.as_str())
     st_revision.release()
     return Result[RuntimeSource, errors.RuntimeError].success(value = RuntimeSource(
         scene_json = scene_json,
         has_scene = true,
         snapshot_json = json.make_null(),
         has_snapshot = false,
+        resource_snapshot = res_snapshot,
+        resource_fingerprint = res_fp,
         revision = rev,
         is_draft = target.is_draft,
         draft_version = target.draft_version,
@@ -104,6 +122,8 @@ function build_simulation_request(
             ref_of(project),
             null,
             ptr_of(source.snapshot_json),
+            ptr_of(source.resource_snapshot),
+            source.resource_fingerprint.as_str(),
             ref_of(actions),
             start_index,
             seed,
@@ -113,6 +133,8 @@ function build_simulation_request(
         ref_of(project),
         ptr_of(source.scene_json),
         null,
+        ptr_of(source.resource_snapshot),
+        source.resource_fingerprint.as_str(),
         ref_of(actions),
         start_index,
         seed,
@@ -130,6 +152,9 @@ function build_legal_actions_request(
     request.set("schema", project.descriptor_root.clone())
     request.set_string("expected_schema_fingerprint", project.schema_fingerprint.as_str())
     request.set_string("expected_runner_fingerprint", project.runner_fingerprint.as_str())
+    if project.schema.resources.len() > 0:
+        request.set("resources", source.resource_snapshot.clone())
+        request.set_string("expected_resources_fingerprint", source.resource_fingerprint.as_str())
     if source.has_snapshot:
         request.set("start_snapshot", source.snapshot_json.clone())
     else:
@@ -388,6 +413,7 @@ public function handle_scenario_run(
     if target.is_draft:
         draft_transaction = target.draft_transaction.as_str()
     let draft_version = if target.is_draft: target.draft_version else: 0
+    var resource_snapshot = target.resource_snapshot.clone()
     var evaluated = scenario_mod.evaluate_scenario(
         ref_of(project),
         ref_of(loaded_scenario.spec),
@@ -397,8 +423,13 @@ public function handle_scenario_run(
         draft_transaction,
         draft_version,
         loaded_scenario.content_hash.as_str(),
+        resource_snapshot,
+        target.resource_fingerprint.as_str(),
     ) else as failure:
+        resource_snapshot.release()
+        resource_snapshot.release()
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    resource_snapshot.release()
     defer: evaluated.release()
     var st = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
@@ -450,6 +481,12 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
             draft_transaction = value.value
         Option.none:
             pass
+    var report_resource_fp = ""
+    match unsafe: read(report).get_string("resources_fingerprint"):
+        Option.some as rfp:
+            report_resource_fp = rfp.value
+        Option.none:
+            pass
     if draft_transaction.len == 0:
         var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
             failure.release()
@@ -462,8 +499,18 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
         let loaded = unsafe: read(loaded_ptr)
         var hash_value = target_mod.scene_canonical_hash(loaded.document)
         defer: hash_value.release()
+        var current_resource_fp = string.String.create()
+        defer: current_resource_fp.release()
+        if report_resource_fp.len > 0:
+            var res_snapshot = resource_model.build_resource_snapshot(ref_of(project), false, "") else as failure:
+                failure.release()
+                return true
+            defer: res_snapshot.release()
+            var fp = resource_mod.resource_snapshot_fingerprint(ptr_of(res_snapshot))
+            defer: fp.release()
+            current_resource_fp.append(fp.as_str())
         var computed = scenario_mod.compute_target_fingerprint(
-            ref_of(project), hash_value.as_str(), "", 0, scenario_hash,
+            ref_of(project), hash_value.as_str(), "", 0, scenario_hash, current_resource_fp.as_str(),
         )
         defer: computed.release()
         return not computed.as_str().equal(target_fp)
@@ -490,8 +537,21 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
     defer: resolved_scene.release()
     var hash_value = target_mod.scene_canonical_hash(resolved_scene.scene)
     defer: hash_value.release()
+    var current_resource_fp = string.String.create()
+    defer: current_resource_fp.release()
+    if report_resource_fp.len > 0:
+        var res_snapshot = resource_model.build_resource_snapshot(
+            ref_of(project), true, draft_transaction,
+        ) else as failure:
+            failure.release()
+            return true
+        defer: res_snapshot.release()
+        var fp = resource_mod.resource_snapshot_fingerprint(ptr_of(res_snapshot))
+        defer: fp.release()
+        current_resource_fp.append(fp.as_str())
     var computed = scenario_mod.compute_target_fingerprint(
         ref_of(project), hash_value.as_str(), draft_transaction, report_draft_version, scenario_hash,
+        current_resource_fp.as_str(),
     )
     defer: computed.release()
     return not computed.as_str().equal(target_fp)

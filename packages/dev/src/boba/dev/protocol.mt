@@ -47,8 +47,8 @@ public struct ResponseOutcome:
     exit_code: int
 
 
-public const OPERATION_COUNT: ptr_uint = 28z
-public const OPERATIONS: array[OperationDef, 28] = array[OperationDef, 28](
+public const OPERATION_COUNT: ptr_uint = 34z
+public const OPERATIONS: array[OperationDef, 34] = array[OperationDef, 34](
     OperationDef(
         id = "capabilities", family = "discovery", summary = "List protocol and operation capabilities",
         capability = "observe", input_schema = "{}", output_schema = "{operations,protocols}",
@@ -118,6 +118,36 @@ public const OPERATIONS: array[OperationDef, 28] = array[OperationDef, 28](
         id = "scene.override.apply_preview", family = "discovery", summary = "Preview destination, affected fields and removed overrides without writing",
         capability = "observe", input_schema = "{scene,path?,node,component,field,value,target_document?,transaction?}", output_schema = "{preview_only,applied,destination,affected_fields}",
         scope = "scene", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "resource.list", family = "discovery", summary = "List typed resources in the committed or draft catalog",
+        capability = "observe", input_schema = "{type?,offset?,limit?,transaction?}", output_schema = "{resources,total,truncated}",
+        scope = "resource", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "resource.inspect", family = "discovery", summary = "Inspect one resource, its provenance, provenance layers and editability",
+        capability = "observe", input_schema = "{resource,transaction?}", output_schema = "{resource,type,authored,resolved,content_hash}",
+        scope = "resource", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "resource.references", family = "graph", summary = "Query direct or transitive resource dependencies and dependents",
+        capability = "observe", input_schema = "{resource,direction?,transitive?,depth?,limit?,transaction?}", output_schema = "{dependencies,dependents,edges}",
+        scope = "resource", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "resource.impact", family = "discovery", summary = "Preview one resource edit and structural consumers without executing gameplay",
+        capability = "observe", input_schema = "{resource,field,value,transaction?}", output_schema = "{effective,changed_effective_fields,masked_consumers}",
+        scope = "resource", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "resource.field.set", family = "authoring", summary = "Set one editable scalar or typed reference field in a draft resource",
+        capability = "edit", input_schema = "{resource,field,value}", output_schema = "{resource,field,before,after,draft_version}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "resource.override.revert", family = "authoring", summary = "Remove one explicit variant assignment so inheritance resumes",
+        capability = "edit", input_schema = "{resource,field}", output_schema = "{reverted,resource,field,before,after}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
     ),
     OperationDef(
         id = "draft.validate", family = "authoring", summary = "Validate draft documents and custom invariants",

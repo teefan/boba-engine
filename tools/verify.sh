@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full reproducible verification gate for Boba Engine (M0-M4.1).
+# Full reproducible verification gate for Boba Engine (M0-M4.2).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck disable=SC1091
@@ -77,6 +77,14 @@ python3 tools/m41_scene_demo.py
 echo "== M4.1 compiled consumer example =="
 "$MTC_BIN" build tools/scene_consumer --no-cache -o build/scene-consumer
 ./build/scene-consumer
+
+echo "== M4.2 regression tests =="
+python3 tools/m42_resource_cases_test.py
+python3 tools/m42_resource_demo.py
+
+echo "== M4.2 compiled consumer example =="
+"$MTC_BIN" build tools/resource_consumer --no-cache -o build/resource-consumer
+./build/resource-consumer
 
 echo "== demonstration and transcript =="
 python3 tools/demo.py --check docs/transcripts/demo.txt

@@ -88,7 +88,11 @@ Supported Boba attributes interpreted by the converter:
   `boba_editable(enabled)`, `boba_default_int(value)`,
   `boba_default_bool(value)`, `boba_default_text(value)`,
   `boba_persistent(enabled)`, `boba_transient(enabled)`,
-  `boba_sensitive(enabled)`
+  `boba_sensitive(enabled)`, `boba_resource_ref(type_id)` (marks a text-typed
+  ID field as field kind `reference` with expected resource type `type_id`)
+- Resource type: `boba_resource(id, description?, label?, version?)` on a
+  struct, with the same `boba_field`/constraint/default/editability attributes
+  on its fields
 - Function/action: `boba_action(id, label?, description?)`
 
 Unknown arguments to these attributes, missing required arguments, wrong value
@@ -113,7 +117,11 @@ claim of live compiler inspection:
 - Primitive types used by the fixtures are mapped (`int` → integer, `bool` →
   boolean, `float`/`double` → float, `string.String`/`str` → text); enum
   definitions and arbitrary future attributes require the live inspect
-  surface or a fixture-mode extension.
+  surface or a fixture-mode extension. `@[boba_resource(...)]` structs and
+  `@[boba_resource_ref(type_id = "...")]` fields are discovered by the legacy
+  reader and emitted as descriptor `resources` entries with
+  `kind:"reference"`/`reference_type`; no engine-specific compiler patch or
+  source regex scraper is used.
 - The source file itself is never regex-parsed for declarations; the compiler
   `parse` command is the source of declaration/attribute tokens.
 

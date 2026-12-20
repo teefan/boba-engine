@@ -6,10 +6,12 @@ import std.vec as vec
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
 import boba.dev.project as project_mod
+import boba.dev.resource_model as resource_model
 import boba.dev.state as state_mod
 import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 
 
@@ -23,6 +25,8 @@ public struct TargetScene:
     draft_transaction: string.String
     draft_version: long
     revision: string.String
+    resource_snapshot: json.JsonValue
+    resource_fingerprint: string.String
 
 
 extending TargetScene:
@@ -34,6 +38,8 @@ extending TargetScene:
         this.canonical_hash.release()
         this.draft_transaction.release()
         this.revision.release()
+        this.resource_snapshot.release()
+        this.resource_fingerprint.release()
 
 
 public function scene_canonical_hash(document: scene_mod.SceneSpec) -> string.String:
@@ -42,6 +48,21 @@ public function scene_canonical_hash(document: scene_mod.SceneSpec) -> string.St
     var rendered = json.render_json(root)
     defer: rendered.release()
     return io_util.sha256_text(rendered.as_str())
+
+
+function validate_scene_refs_with_snapshot(
+    project: ref[project_mod.Project],
+    snapshot: json.JsonValue,
+    scene: scene_mod.SceneSpec,
+) -> Result[bool, errors.RuntimeError]:
+    var resources = resource_mod.resource_catalog_from_snapshot(
+        ptr_of(snapshot), ptr_of(project.schema),
+    ) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    defer: resources.release()
+    return resource_mod.validate_scene_resource_references(
+        scene, ptr_of(resources), ptr_of(project.schema),
+    )
 
 
 public function find_draft_document_index(draft: state_mod.Draft, scene_id: str) -> Option[ptr_uint]:
@@ -221,6 +242,23 @@ public function load_target_scene(
             chosen_scene.release()
             return Result[TargetScene, errors.RuntimeError].failure(error = failure)
         var hash_value = scene_canonical_hash(resolved.scene)
+        var resource_snapshot = resource_model.build_resource_snapshot(
+            ref_of(project), true, draft.id.as_str(),
+        ) else as failure:
+            hash_value.release()
+            authored.release()
+            resolved.release()
+            chosen_scene.release()
+            return Result[TargetScene, errors.RuntimeError].failure(error = failure)
+        let refs_ok = validate_scene_refs_with_snapshot(ref_of(project), resource_snapshot, resolved.scene) else as failure:
+            resource_snapshot.release()
+            hash_value.release()
+            authored.release()
+            resolved.release()
+            chosen_scene.release()
+            return Result[TargetScene, errors.RuntimeError].failure(error = failure)
+        let _ = refs_ok
+        var resource_fingerprint = resource_mod.resource_snapshot_fingerprint(ptr_of(resource_snapshot))
         completed = true
         return Result[TargetScene, errors.RuntimeError].success(value = TargetScene(
             scene_id = chosen_scene,
@@ -232,6 +270,8 @@ public function load_target_scene(
             draft_transaction = string.String.from_str(draft.id.as_str()),
             draft_version = draft.version,
             revision = string.String.from_str(draft.base_revision.as_str()),
+            resource_snapshot = resource_snapshot,
+            resource_fingerprint = resource_fingerprint,
         ))
     var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
         chosen_scene.release()
@@ -273,6 +313,23 @@ public function load_target_scene(
         return Result[TargetScene, errors.RuntimeError].failure(error = failure)
     defer: st.release()
     var hash_value = scene_canonical_hash(resolved.scene)
+    var resource_snapshot = resource_model.build_resource_snapshot(
+        ref_of(project), false, "",
+    ) else as failure:
+        hash_value.release()
+        authored.release()
+        resolved.release()
+        chosen_scene.release()
+        return Result[TargetScene, errors.RuntimeError].failure(error = failure)
+    let refs_ok = validate_scene_refs_with_snapshot(ref_of(project), resource_snapshot, resolved.scene) else as failure:
+        resource_snapshot.release()
+        hash_value.release()
+        authored.release()
+        resolved.release()
+        chosen_scene.release()
+        return Result[TargetScene, errors.RuntimeError].failure(error = failure)
+    let _ = refs_ok
+    var resource_fingerprint = resource_mod.resource_snapshot_fingerprint(ptr_of(resource_snapshot))
     completed = true
     return Result[TargetScene, errors.RuntimeError].success(value = TargetScene(
         scene_id = chosen_scene,
@@ -284,4 +341,6 @@ public function load_target_scene(
         draft_transaction = string.String.create(),
         draft_version = 0,
         revision = string.String.from_str(st.revision.as_str()),
+        resource_snapshot = resource_snapshot,
+        resource_fingerprint = resource_fingerprint,
     ))

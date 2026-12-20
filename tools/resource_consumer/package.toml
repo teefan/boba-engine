@@ -1,0 +1,17 @@
+[package]
+name = "resource_consumer"
+version = "0.1.0"
+source_root = "src"
+
+[profile]
+default = "debug"
+
+[platform]
+default = "linux"
+
+[build]
+entry = "src/main.mt"
+
+[dependencies]
+"boba.runtime" = { path = "../../packages/runtime", version = "0.1.0" }
+"workshop" = { path = "../../examples/workshop", version = "0.1.0" }

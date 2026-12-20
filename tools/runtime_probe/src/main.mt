@@ -10,6 +10,7 @@ import std.vec as vec
 
 import boba.runtime.composition as composition
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
 import boba.runtime.world as world_mod
@@ -22,8 +23,11 @@ const PROBE_DESC: str = (
     "{\"id\":\"hp.maximum\",\"name\":\"maximum\",\"kind\":\"integer\",\"min\":0,\"max\":100,\"default\":100}"
     "]},"
     "{\"id\":\"demo.label\",\"name\":\"Label\",\"fields\":["
-    "{\"id\":\"label.text\",\"name\":\"text\",\"kind\":\"text\",\"default\":\"\"}]}"
-    "]}"
+    "{\"id\":\"label.text\",\"name\":\"text\",\"kind\":\"text\",\"default\":\"\"}"
+    "]}],\"resources\":[{\"id\":\"probe.recipe\",\"name\":\"Recipe\",\"fields\":["
+    "{\"id\":\"recipe.cost\",\"name\":\"cost\",\"kind\":\"integer\",\"min\":1,\"max\":10,\"default\":2,\"editable\":true},"
+    "{\"id\":\"recipe.duration\",\"name\":\"duration\",\"kind\":\"integer\",\"min\":1,\"max\":10,\"default\":2,\"editable\":true}"
+    "]}]}"
 )
 
 const COMP_TARGET: str = (
@@ -55,6 +59,16 @@ const COMP_ARENA: str = (
 const COMP_CYCLE: str = (
     "{\"format\":\"boba.scene.v2\",\"id\":\"scene.cycle\",\"base\":\"scene.cycle\","
     "\"nodes\":[],\"instances\":[],\"overrides\":[]}"
+)
+
+const PROBE_RESOURCE_PLANK: str = (
+    "{\"format\":\"boba.resource.v1\",\"id\":\"probe.plank\",\"type\":\"probe.recipe\","
+    "\"fields\":{\"recipe.cost\":2,\"recipe.duration\":2}}"
+)
+
+const PROBE_RESOURCE_VARIANT: str = (
+    "{\"format\":\"boba.resource.v1\",\"id\":\"probe.premium\",\"type\":\"probe.recipe\","
+    "\"base\":\"probe.plank\",\"fields\":{\"recipe.cost\":3}}"
 )
 
 const PROBE_SCENE: str = (
@@ -430,6 +444,116 @@ function run_bench() -> void:
     world.release()
 
 
+function resource_add(catalog: ref[resource_mod.ResourceCatalog], text_value: str, registry: ptr[schema_mod.SchemaRegistry], source: str) -> bool:
+    var root = json.parse_json(text_value) else as error:
+        return false
+    defer: root.release()
+    var doc = resource_mod.parse_resource_document_authored(ptr_of(root), registry) else as failure:
+        failure.release()
+        return false
+    defer: doc.release()
+    let added = resource_mod.resource_catalog_add(ref_of(catalog), doc, registry, source)
+    match added:
+        Result.success:
+            return true
+        Result.failure as failure:
+            failure.error.release()
+            return false
+
+
+function resource_cycle(registry: ptr[schema_mod.SchemaRegistry], cycle: ptr_uint) -> long:
+    var catalog = resource_mod.ResourceCatalog.create()
+    if not resource_add(ref_of(catalog), PROBE_RESOURCE_PLANK, registry, "plank.json") or
+        not resource_add(ref_of(catalog), PROBE_RESOURCE_VARIANT, registry, "variant.json"):
+        catalog.release()
+        fatal(c"probe resource catalog add failed")
+        return 0
+    let valid = resource_mod.validate_resource_catalog(ptr_of(catalog), registry) else as failure:
+        failure.release()
+        catalog.release()
+        fatal(c"probe resource validation failed")
+        return 0
+    let _ = valid
+    var resolved = resource_mod.resolve_resource_catalog(ptr_of(catalog), "probe.premium", registry) else as failure:
+        failure.release()
+        catalog.release()
+        fatal(c"probe resource resolve failed")
+        return 0
+    let field = resolved.find_field("recipe.cost") else:
+        resolved.release()
+        catalog.release()
+        fatal(c"probe resource field missing")
+        return 0
+    var checksum: long = unsafe: read(field).value.int_value + long<-(cycle % 3z)
+    resolved.release()
+    var snapshot = resource_mod.resource_snapshot_to_json(ptr_of(catalog), registry) else as failure:
+        failure.release()
+        catalog.release()
+        fatal(c"probe resource snapshot failed")
+        return 0
+    var snapshot_text = json.render_json(snapshot)
+    var parsed_snapshot = json.parse_json(snapshot_text.as_str()) else as error:
+        fatal(c"probe resource snapshot parse failed")
+        snapshot.release()
+        snapshot_text.release()
+        catalog.release()
+        return 0
+    defer: parsed_snapshot.release()
+    var replacement = resource_mod.resource_catalog_from_snapshot(ptr_of(parsed_snapshot), registry) else as failure:
+        fatal(c"probe resource snapshot restore failed")
+        failure.release()
+        snapshot.release()
+        snapshot_text.release()
+        catalog.release()
+        return 0
+    ## Malformed load cleanup path.
+    var bad_root = json.parse_json("{\"format\":\"boba.resource.v1\",\"id\":\"broken\",\"type\":\"probe.recipe\",\"fields\":{\"recipe.cost\":99}}") else as error:
+        fatal(c"probe malformed json failed")
+        replacement.release()
+        snapshot.release()
+        snapshot_text.release()
+        catalog.release()
+        return 0
+    defer: bad_root.release()
+    match resource_mod.parse_resource_document_authored(ptr_of(bad_root), registry):
+        Result.success as payload:
+            payload.value.release()
+        Result.failure as failure:
+            failure.error.release()
+    ## Two simultaneously live Worlds pin independent catalog generations.
+    var w1 = world_mod.World.create(registry)
+    var w2 = world_mod.World.create(registry)
+    match w1.attach_resource_catalog(ptr_of(catalog)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+    match w2.attach_resource_catalog(ptr_of(replacement)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            failure.error.release()
+    match w1.get_resource_field_value("probe.premium", "probe.recipe", "recipe.cost"):
+        Result.success as payload:
+            checksum += payload.value.int_value
+            payload.value.release()
+        Result.failure as failure:
+            failure.error.release()
+    match w2.get_resource_field_value("probe.premium", "probe.recipe", "recipe.cost"):
+        Result.success as payload:
+            checksum += payload.value.int_value
+            payload.value.release()
+        Result.failure as failure:
+            failure.error.release()
+    w1.release()
+    w2.release()
+    replacement.release()
+    snapshot.release()
+    snapshot_text.release()
+    catalog.release()
+    return checksum
+
+
 function stress_cycle(registry: ptr[schema_mod.SchemaRegistry], scene_doc: ptr[scene_mod.SceneSpec], cycle: ptr_uint) -> long:
     var w = world_mod.World.create(registry)
     match w.instantiate_scene(unsafe: read(scene_doc)):
@@ -488,6 +612,7 @@ function stress_cycle(registry: ptr[schema_mod.SchemaRegistry], scene_doc: ptr[s
         fatal(c"stress restore failed")
     checksum += restored.node_count()
     checksum += composition_cycle(registry, cycle)
+    checksum += resource_cycle(registry, cycle)
     restored.release()
     decoded.release()
     parsed.release()
@@ -530,6 +655,81 @@ function run_stress() -> void:
     io.print_line(output.as_str())
 
 
+function run_resource_bench() -> void:
+    var registry = load_registry()
+    defer: registry.release()
+    var catalog = resource_mod.ResourceCatalog.create()
+    defer: catalog.release()
+    let _ = resource_add(ref_of(catalog), PROBE_RESOURCE_PLANK, ptr_of(registry), "plank.json")
+    let _ = resource_add(ref_of(catalog), PROBE_RESOURCE_VARIANT, ptr_of(registry), "variant.json")
+    var snapshot = resource_mod.resource_snapshot_to_json(ptr_of(catalog), ptr_of(registry)) else as failure:
+        fatal(c"resource bench snapshot failed")
+        failure.release()
+        return
+    defer: snapshot.release()
+    var snapshot_text = json.render_json(snapshot)
+    defer: snapshot_text.release()
+    let consumer_count: ptr_uint = 64z
+    var attach_start = monotonic_ns()
+    var worlds = vec.Vec[world_mod.World].with_capacity(consumer_count)
+    defer:
+        var ri: ptr_uint = 0
+        while ri < worlds.len():
+            let wp = worlds.get(ri) else:
+                break
+            unsafe: read(wp).release()
+            ri += 1
+        worlds.release()
+    var index: ptr_uint = 0
+    while index < consumer_count:
+        var parsed = json.parse_json(snapshot_text.as_str()) else as error:
+            fatal(c"resource bench parse failed")
+            break
+        defer: parsed.release()
+        var replacement = resource_mod.resource_catalog_from_snapshot(ptr_of(parsed), ptr_of(registry)) else as failure:
+            fatal(c"resource bench snapshot invalid")
+            failure.release()
+            break
+        defer: replacement.release()
+        var w = world_mod.World.create(ptr_of(registry))
+        match w.attach_resource_catalog(ptr_of(replacement)):
+            Result.success:
+                pass
+            Result.failure as failure:
+                failure.error.release()
+        worlds.push(w)
+        index += 1
+    let attach_ns = monotonic_ns() - attach_start
+    var read_start = monotonic_ns()
+    var checksum: long = 0
+    var wi: ptr_uint = 0
+    while wi < worlds.len():
+        let wp = worlds.get(wi) else:
+            break
+        let wref = unsafe: read(wp)
+        match wref.get_resource_field_value("probe.premium", "probe.recipe", "recipe.cost"):
+            Result.success as payload:
+                checksum += payload.value.int_value
+                payload.value.release()
+            Result.failure as failure:
+                failure.error.release()
+        wi += 1
+    let read_ns = monotonic_ns() - read_start
+    var output = string.String.create()
+    defer: output.release()
+    output.append("resource_bench consumers=")
+    fmt.append_ptr_uint(ref_of(output), consumer_count)
+    output.append(" resources=2 attach_ms=")
+    format_ms(ref_of(output), attach_ns)
+    output.append(" read_ms=")
+    format_ms(ref_of(output), read_ns)
+    output.append(" checksum=")
+    fmt.append_long(ref_of(output), checksum)
+    output.append(" rss_kb=")
+    fmt.append_long(ref_of(output), read_rss_kb())
+    io.print_line(output.as_str())
+
+
 function main(args: span[str]) -> int:
     let _ = args
     match env_mod.get("BOBA_PROBE_MODE"):
@@ -539,6 +739,9 @@ function main(args: span[str]) -> int:
                 return 0
             if mode.value.equal("composition-bench"):
                 run_composition_bench()
+                return 0
+            if mode.value.equal("resource-bench"):
+                run_resource_bench()
                 return 0
         Option.none:
             pass

@@ -4,6 +4,7 @@ import std.string as string
 import std.vec as vec
 
 import boba.runtime.errors as errors
+import boba.runtime.value as value_mod
 import boba.runtime.world as world_mod
 import workshop.generated_adapter as adapter
 import workshop.schema as game_schema
@@ -115,6 +116,116 @@ function recipe_state(world: ref[world_mod.World], node: world_mod.NodeHandle) -
             return Option[game_schema.Recipe].none()
 
 
+function binding_state(world: ref[world_mod.World], node: world_mod.NodeHandle) -> Option[game_schema.RecipeBinding]:
+    match adapter.get_recipe_binding(world, node):
+        Result.success as payload:
+            return Option[game_schema.RecipeBinding].some(value = payload.value)
+        Result.failure as failure:
+            failure.error.release()
+            return Option[game_schema.RecipeBinding].none()
+
+
+function binding_recipe_int_field(
+    world: ref[world_mod.World],
+    asset_id: str,
+    field_id: str,
+    failure_code: ref[string.String],
+    failure_message: ref[string.String],
+) -> Option[long]:
+    match world.get_resource_field_value(asset_id, "workshop.recipe_definition", field_id):
+        Result.success as payload:
+            var value = payload.value
+            if value.kind != value_mod.FieldKind.integer:
+                failure_code.clear()
+                failure_code.append("BOBA_RESOURCE_WRONG_TYPE")
+                failure_message.clear()
+                failure_message.append("recipe field does not have integer type")
+                value.release()
+                return Option[long].none()
+            let number = value.int_value
+            value.release()
+            return Option[long].some(value = number)
+        Result.failure as failure:
+            failure_code.clear()
+            failure_code.append(failure.error.code.as_str())
+            failure_message.clear()
+            failure_message.append(failure.error.message.as_str())
+            failure.error.release()
+            return Option[long].none()
+
+
+function recipe_from_binding(
+    world: ref[world_mod.World],
+    binding: game_schema.RecipeBinding,
+    failure_code: ref[string.String],
+    failure_message: ref[string.String],
+) -> Option[game_schema.Recipe]:
+    if binding.recipe.len == 0:
+        failure_code.clear()
+        failure_code.append("BOBA_RESOURCE_MISSING_REFERENCE")
+        failure_message.clear()
+        failure_message.append("recipe binding has an empty asset reference")
+        return Option[game_schema.Recipe].none()
+    let wood = binding_recipe_int_field(
+        world, binding.recipe.as_str(), "recipe.wood_cost", failure_code, failure_message,
+    ) else:
+        return Option[game_schema.Recipe].none()
+    let duration = binding_recipe_int_field(
+        world, binding.recipe.as_str(), "recipe.duration_ticks", failure_code, failure_message,
+    ) else:
+        return Option[game_schema.Recipe].none()
+    let output = binding_recipe_int_field(
+        world, binding.recipe.as_str(), "recipe.output_planks", failure_code, failure_message,
+    ) else:
+        return Option[game_schema.Recipe].none()
+    return Option[game_schema.Recipe].some(value = game_schema.Recipe(
+        wood_cost = int<-wood,
+        duration_ticks = int<-duration,
+        output_planks = int<-output,
+    ))
+
+
+function resolve_station_recipe(
+    world: ref[world_mod.World],
+    node: world_mod.NodeHandle,
+    failure_code: ref[string.String],
+    failure_message: ref[string.String],
+) -> Option[game_schema.Recipe]:
+    let inline_opt = recipe_state(world, node)
+    let binding_opt = binding_state(world, node)
+    var has_inline = false
+    var inline_recipe: game_schema.Recipe
+    match inline_opt:
+        Option.some as value:
+            has_inline = true
+            inline_recipe = value.value
+        Option.none:
+            pass
+    var has_binding = false
+    var binding_recipe: game_schema.RecipeBinding
+    match binding_opt:
+        Option.some as value:
+            has_binding = true
+            binding_recipe = value.value
+        Option.none:
+            pass
+    if has_inline and has_binding:
+        failure_code.clear()
+        failure_code.append("BOBA_AMBIGUOUS_RECIPE_SOURCE")
+        failure_message.clear()
+        failure_message.append("station contains both inline Recipe and RecipeBinding")
+        return Option[game_schema.Recipe].none()
+    if has_inline:
+        return Option[game_schema.Recipe].some(value = inline_recipe)
+    if has_binding:
+        return recipe_from_binding(world, binding_recipe, failure_code, failure_message)
+    failure_code.clear()
+    failure_code.append("BOBA_MISSING_RECIPE_BINDING")
+    failure_message.clear()
+    failure_message.append("station requires either Recipe or RecipeBinding")
+    return Option[game_schema.Recipe].none()
+
+
 function queue_state(world: ref[world_mod.World], node: world_mod.NodeHandle) -> Option[game_schema.ProductionQueue]:
     match adapter.get_production_queue(world, node):
         Result.success as payload:
@@ -173,8 +284,14 @@ function plan_action(world: ref[world_mod.World], action_id: str) -> ActionPlan:
         return reject_plan("BOBA_MISSING_TARGET", "Station component missing")
     let inventory = inventory_state(world, node) else:
         return reject_plan("BOBA_MISSING_TARGET", "Inventory component missing")
-    let recipe = recipe_state(world, node) else:
-        return reject_plan("BOBA_MISSING_TARGET", "Recipe component missing")
+    var recipe_code = string.String.create()
+    defer: recipe_code.release()
+    var recipe_message = string.String.create()
+    defer: recipe_message.release()
+    let recipe = resolve_station_recipe(
+        world, node, ref_of(recipe_code), ref_of(recipe_message),
+    ) else:
+        return reject_plan(recipe_code.as_str(), recipe_message.as_str())
     let queue = queue_state(world, node) else:
         return reject_plan("BOBA_MISSING_TARGET", "ProductionQueue component missing")
     var failure_text = string.String.create()
@@ -325,8 +442,18 @@ public function validate_world(world: ref[world_mod.World]) -> ValidationReport:
         return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = string.String.from_str("Station component missing"))
     let inventory = inventory_state(world, node) else:
         return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = string.String.from_str("Inventory component missing"))
-    let recipe = recipe_state(world, node) else:
-        return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = string.String.from_str("Recipe component missing"))
+    var recipe_code = string.String.create()
+    defer: recipe_code.release()
+    var recipe_message = string.String.create()
+    defer: recipe_message.release()
+    let recipe = resolve_station_recipe(
+        world, node, ref_of(recipe_code), ref_of(recipe_message),
+    ) else:
+        return ValidationReport(
+            valid = false,
+            code = string.String.from_str(recipe_code.as_str()),
+            message = string.String.from_str(recipe_message.as_str()),
+        )
     let queue = queue_state(world, node) else:
         return ValidationReport(valid = false, code = string.String.from_str("BOBA_INVARIANT"), message = string.String.from_str("ProductionQueue component missing"))
     if inventory.wood < 0 or inventory.planks < 0:

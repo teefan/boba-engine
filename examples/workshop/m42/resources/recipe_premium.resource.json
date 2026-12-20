@@ -1,0 +1,9 @@
+{
+  "base": "recipe.plank",
+  "fields": {
+    "recipe.wood_cost": 3
+  },
+  "format": "boba.resource.v1",
+  "id": "recipe.premium",
+  "type": "workshop.recipe_definition"
+}

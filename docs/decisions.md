@@ -263,3 +263,63 @@
   data without executing game code; `playable_scenes` separates structural
   validation of reusable fragments from game-specific runner invariants.
   Cross-document apply stays preview-only (`applied:false`) until M4.3.
+
+
+## M4.2 typed resource decisions
+
+- **Resource model boundary.** `packages/runtime/src/boba/runtime/resource.mt`
+  owns pure in-memory parsing/catalogs/variants/provenance/snapshots and
+  reference validation; no filesystem or compiler dependency. The compiler
+  boundary only interprets generic `boba_resource` and `boba_resource_ref`
+  attributes into descriptor resource types and `kind:"reference"` fields.
+- **Typed references are distinct values.** `FieldKind.reference` carries an
+  asset ID string internally and serializes only as `{"$asset": "id"}`; raw
+  strings are rejected. Because Milk Tea 0.39.1 lacks generic asset field
+  types, generated adapters expose `string.String` fields/accessors and
+  existence/expected-type guarantees are enforced at runtime by catalogs,
+  World instantiation, draft edits and runner snapshots (documented honestly).
+- **Immutable generations and World pinning.** Each load/validated edit builds
+  a new `ResourceCatalog`; `World.attach_resource_catalog` clones and pins a
+  generation for its lifetime. Failed attach/instantiate leaves previous state
+  intact; replacing external catalogs does not mutate existing Worlds.
+- **Variants and strong references.** Variants resolve defaults → base chain →
+  local explicit assignments, retain explicit equal assignments and mask
+  earlier layers. Base and strong-reference cycles reject with explicit paths;
+  diamonds/repeated references are allowed. Field constraints/editability reuse
+  schema metadata so existing inline Recipe fields remain read-only while new
+  resource definition fields are deliberately editable.
+- **Shared graph identity.** Resource edges track authored vs effective
+  references with source document/resource, scene root, resolved instance
+  path, node, component, field, destination, expected type and edge kind.
+  Edges reuse resolved owner-qualified addresses (including inherited, nested,
+  repeated-path and inline scene instances); `make_unique`/unpack preserve
+  shared asset references. Impact previews separate changed, masked and
+  structural consumers and never label inferred gameplay as measured.
+- **Resource drafts, evidence and runtime snapshots.** Drafts persist authored
+  resource base/current forms; commits allow one authored document change and
+  recheck both scene and resource hashes/file sets under the writer lock.
+  History detects resource before/after document forms by format and
+  revalidates resource references/candidate catalogs and dependent playable
+  roots on undo. Runners receive deterministic `boba.resources.v1` snapshots
+  plus fingerprints, pin them on Worlds, verify identity on success/failure
+  and reject stale snapshots; reports embed resource fingerprints and stale
+  checks cover resource-only changes without rebuilding binaries.
+
+## M4.1 review corrections (M4.2 prerequisite work)
+
+- **First override previews.** `scene.impact`/`scene.override.apply_preview`
+  now build a temporary candidate catalog using shared document edit and
+  resolver logic, compare resolved roots, report explicit-equal assignments
+  separately from no assignment, and match actual draft effective diffs.
+- **Incomplete analysis is a failure.** Unresolvable roots during impact/
+  preview produce structured `BOBA_IMPACT_INCOMPLETE` diagnostics with root,
+  cause and failure lists instead of successful zero-impact reports; public
+  loader rejection remains explicit.
+- **Undo revalidates dependents.** `history.undo` builds a candidate catalog
+  with the restored document and validates all playable roots (runner
+  invariants included) before publishing; rejection preserves authored bytes,
+  revision and history.
+- **Unpack identity conflicts.** Unpack checks dependent overrides against
+  resolved document origins and owner-qualified addresses, so unrelated
+  same-named instances do not block and real nested/inherited references reject
+  with owner/document identity lists.

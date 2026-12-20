@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "catalog.recipe": {
+      "$asset": "recipe.plank"
+    }
+  },
+  "format": "boba.resource.v1",
+  "id": "catalog.plank_entry",
+  "type": "workshop.catalog_entry"
+}

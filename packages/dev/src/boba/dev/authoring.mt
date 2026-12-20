@@ -13,6 +13,7 @@ import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
+import boba.dev.resource_model as resource_model
 import boba.dev.runner_client as runner_client
 import boba.dev.scenario as scenario_mod
 import boba.dev.scene_edits as scene_edits
@@ -21,6 +22,7 @@ import boba.dev.target as target_mod
 import boba.runtime.composition as composition
 import boba.runtime.errors as errors
 import boba.runtime.json as json
+import boba.runtime.resource as resource_mod
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
 import boba.runtime.value as value_mod
@@ -106,6 +108,8 @@ function validate_flat_scene(
     project: ref[project_mod.Project],
     document: ref[scene_mod.SceneSpec],
     diagnostics: ref[json.JsonValue],
+    resource_snapshot: ptr[json.JsonValue]?,
+    resource_fingerprint: str,
 ) -> Result[bool, errors.RuntimeError]:
     var document_json = scene_mod.scene_to_json(read(document))
     defer: document_json.release()
@@ -122,7 +126,9 @@ function validate_flat_scene(
         return Result[bool, errors.RuntimeError].success(value = false)
     checked.release()
     if schema_requires_runner_validation(ref_of(project)):
-        var request = scenario_mod.make_validate_request(ref_of(project), ptr_of(document_json))
+        var request = scenario_mod.make_validate_request(
+            ref_of(project), ptr_of(document_json), resource_snapshot, resource_fingerprint,
+        )
         var response = runner_client.invoke_runner(ref_of(project), request) else as failure:
             return Result[bool, errors.RuntimeError].failure(error = failure)
         defer: response.release()
@@ -158,6 +164,44 @@ function validate_draft(
     var diagnostics = json.make_array()
     var valid = true
     var runner_required = schema_requires_runner_validation(ref_of(project))
+    var resource_snapshot = json.make_null()
+    var snapshot_ok = false
+    var res_snapshot_res = resource_model.build_resource_snapshot(
+        ref_of(project), true, draft.id.as_str(),
+    )
+    match res_snapshot_res:
+        Result.success as payload:
+            resource_snapshot.release()
+            resource_snapshot = payload.value
+            snapshot_ok = true
+        Result.failure as failure:
+            var err = failure.error
+            diagnostics.push(protocol.diag_basic(err.code.as_str(), err.message.as_str()))
+            err.release()
+            valid = false
+    defer: resource_snapshot.release()
+    var resource_fp = string.String.create()
+    defer: resource_fp.release()
+    var resource_catalog_ready = false
+    var resource_catalog = resource_mod.ResourceCatalog.create()
+    defer: resource_catalog.release()
+    if snapshot_ok:
+        var res_cat = resource_mod.resource_catalog_from_snapshot(
+            ptr_of(resource_snapshot), ptr_of(project.schema),
+        )
+        match res_cat:
+            Result.success as payload:
+                resource_catalog.release()
+                resource_catalog = payload.value
+                resource_catalog_ready = true
+                let fp = resource_mod.resource_snapshot_fingerprint(ptr_of(resource_snapshot))
+                resource_fp.release()
+                resource_fp = fp
+            Result.failure as failure:
+                var err = failure.error
+                diagnostics.push(protocol.diag_basic(err.code.as_str(), err.message.as_str()))
+                err.release()
+                valid = false
     var catalog = target_mod.build_draft_catalog(ref_of(project), draft) else as failure:
         diagnostics.release()
         return Result[DraftValidation, errors.RuntimeError].failure(error = failure)
@@ -183,9 +227,22 @@ function validate_draft(
                 owned.release()
                 valid = false
         if resolved_ok:
+            if resource_catalog_ready:
+                var ref_check = resource_mod.validate_scene_resource_references(
+                    resolved.scene, ptr_of(resource_catalog), ptr_of(project.schema),
+                )
+                match ref_check:
+                    Result.success:
+                        pass
+                    Result.failure as failure:
+                        var err = failure.error
+                        diagnostics.push(protocol.diag_basic(err.code.as_str(), err.message.as_str()))
+                        err.release()
+                        valid = false
             if runner_required and is_playable_scene(ref_of(project), ddoc.scene_id.as_str()):
                 let scene_ok = validate_flat_scene(
                     ref_of(project), ref_of(resolved.scene), ref_of(diagnostics),
+                    ptr_of(resource_snapshot), resource_fp.as_str(),
                 ) else as failure:
                     resolved.release()
                     diagnostics.release()
@@ -228,6 +285,36 @@ function build_draft_evidence(
         docs.push(obj)
         index += 1
     evidence.set("documents", docs)
+    var resource_docs = json.make_array()
+    var ri: ptr_uint = 0
+    while ri < draft.resources.len():
+        let rp = draft.resources.get(ri) else:
+            break
+        let dres = unsafe: read(rp)
+        var robj = json.make_object()
+        robj.set_string("resource", dres.resource_id.as_str())
+        robj.set_string("path", dres.path.as_str())
+        robj.set_string("base_hash", dres.base_hash.as_str())
+        var rdj = resource_mod.resource_document_to_json(dres.current_doc)
+        var rdr = json.render_json(rdj)
+        var rhash = io_util.sha256_text(rdr.as_str())
+        robj.set_string("current_hash", rhash.as_str())
+        rhash.release()
+        rdr.release()
+        rdj.release()
+        resource_docs.push(robj)
+        ri += 1
+    evidence.set("resource_documents", resource_docs)
+    var res_snapshot = resource_model.build_resource_snapshot(ref_of(project), true, draft.id.as_str())
+    match res_snapshot:
+        Result.success as payload:
+            var fp = resource_mod.resource_snapshot_fingerprint(ptr_of(payload.value))
+            evidence.set_string("resources_fingerprint", fp.as_str())
+            fp.release()
+            payload.value.release()
+        Result.failure as failure:
+            failure.error.release()
+            evidence.set_string("resources_fingerprint", "")
     var roots = json.make_array()
     var catalog_res = target_mod.build_draft_catalog(ref_of(project), draft)
     match catalog_res:
@@ -408,6 +495,35 @@ public function handle_draft_begin(
             edit_after = json.make_null(),
         ))
         scene_index += 1
+    var loaded_resources = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: resource_model.release_loaded_resources(ref_of(loaded_resources))
+    var resource_index: ptr_uint = 0
+    while resource_index < loaded_resources.len():
+        let rp = loaded_resources.get(resource_index) else:
+            break
+        let loaded_resource = unsafe: read(rp)
+        var base_resource_doc = resource_mod.clone_resource_document_authored(
+            loaded_resource.authored, ptr_of(project.schema),
+        ) else as failure:
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        var current_resource_doc = resource_mod.clone_resource_document_authored(
+            loaded_resource.authored, ptr_of(project.schema),
+        ) else as failure:
+            base_resource_doc.release()
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        draft.resources.push(state_mod.DraftResource(
+            path = string.String.from_str(loaded_resource.rel_path.as_str()),
+            resource_id = string.String.from_str(loaded_resource.id.as_str()),
+            base_hash = string.String.from_str(loaded_resource.content_hash.as_str()),
+            base_doc = base_resource_doc,
+            current_doc = current_resource_doc,
+            edit_kind = string.String.create(),
+            edit_address = json.make_null(),
+            edit_before = json.make_null(),
+            edit_after = json.make_null(),
+        ))
+        resource_index += 1
     let doc_summary = draft_documents_to_json(draft)
     var result = json.make_object()
     result.set_string("transaction", draft.id.as_str())
@@ -417,6 +533,19 @@ public function handle_draft_begin(
     result.set_string("base_runner_fingerprint", draft.base_runner_fingerprint.as_str())
     result.set_int("draft_version", draft.version)
     result.set("documents", doc_summary)
+    var resource_summary = json.make_array()
+    var rs_i: ptr_uint = 0
+    while rs_i < draft.resources.len():
+        let rp = draft.resources.get(rs_i) else:
+            break
+        let dr = unsafe: read(rp)
+        var ro = json.make_object()
+        ro.set_string("resource", dr.resource_id.as_str())
+        ro.set_string("path", dr.path.as_str())
+        ro.set_string("base_hash", dr.base_hash.as_str())
+        resource_summary.push(ro)
+        rs_i += 1
+    result.set("resources", resource_summary)
     drafts.drafts.push(draft)
     draft_ready = true
     match state_mod.save_drafts(project.root.as_str(), drafts):
@@ -575,6 +704,22 @@ public function handle_property_set(
                 return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = failure_with_diag(
                     meta, st.revision.as_str(), true, draft.version, diag,
                 ))
+        let ref_check = resource_model.validate_reference_value(
+            ref_of(project), draft, field_def_ptr, decoded_value,
+        )
+        match ref_check:
+            Result.success:
+                pass
+            Result.failure as failure:
+                var err = failure.error
+                var diag = protocol.diag_with_target(err.code.as_str(), err.message.as_str(), path_target.as_span())
+                if target_path.len() > 0:
+                    diag.set("path", scene_edits.path_to_json(target_path))
+                err.release()
+                decoded_value.release()
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = failure_with_diag(
+                    meta, st.revision.as_str(), true, draft.version, diag,
+                ))
         var after_json = state_mod.field_value_to_json(decoded_value)
         let draft_doc_ref = unsafe: read(ddoc_ptr).current_doc
         let existing_ov = scene_edits.find_override_index_in_document(
@@ -703,6 +848,20 @@ public function handle_property_set(
             return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = failure_with_diag(
                 meta, st.revision.as_str(), true, draft.version, diag,
             ))
+    let ref_check_v1 = resource_model.validate_reference_value(
+        ref_of(project), draft, ptr_of(field_def), decoded_value,
+    )
+    match ref_check_v1:
+        Result.success:
+            pass
+        Result.failure as failure:
+            var err = failure.error
+            var diag = protocol.diag_with_target(err.code.as_str(), err.message.as_str(), path_target.as_span())
+            err.release()
+            decoded_value.release()
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = failure_with_diag(
+                meta, st.revision.as_str(), true, draft.version, diag,
+            ))
     var after_json = state_mod.field_value_to_json(decoded_value)
     match field_opt:
         Option.some as fi2:
@@ -794,6 +953,65 @@ function changed_document_count(changes: vec.Vec[scene_edits.SourceChange]) -> p
     return count
 
 
+function combined_changed_document_count(
+    scene_changes: vec.Vec[scene_edits.SourceChange],
+    resource_changes: vec.Vec[resource_model.ResourceSourceChange],
+) -> ptr_uint:
+    var count: ptr_uint = 0
+    var index: ptr_uint = 0
+    while index < scene_changes.len():
+        let cp = scene_changes.get(index) else:
+            break
+        let path = unsafe: read(cp).document_path.as_str()
+        var found = false
+        var check: ptr_uint = 0
+        while check < index:
+            let pp = scene_changes.get(check) else:
+                break
+            if unsafe: read(pp).document_path.as_str().equal(path):
+                found = true
+                break
+            check += 1
+        if not found:
+            count += 1
+        index += 1
+    index = 0
+    while index < resource_changes.len():
+        let cp = resource_changes.get(index) else:
+            break
+        let path = unsafe: read(cp).document_path.as_str()
+        var found = false
+        var check: ptr_uint = 0
+        while check < index:
+            let pp = resource_changes.get(check) else:
+                break
+            if unsafe: read(pp).document_path.as_str().equal(path):
+                found = true
+                break
+            check += 1
+        var s: ptr_uint = 0
+        while s < scene_changes.len():
+            let sp = scene_changes.get(s) else:
+                break
+            if unsafe: read(sp).document_path.as_str().equal(path):
+                found = true
+                break
+            s += 1
+        if not found:
+            count += 1
+        index += 1
+    return count
+
+
+function append_json_array(dest: ref[json.JsonValue], source: json.JsonValue) -> void:
+    var index: ptr_uint = 0
+    while index < source.array_len():
+        let item = source.array_get(index) else:
+            break
+        dest.push(unsafe: read(item).clone())
+        index += 1
+
+
 public function handle_draft_validate(
     project: ref[project_mod.Project],
     meta: ref[protocol.RequestMeta],
@@ -828,10 +1046,20 @@ public function handle_draft_validate(
     defer: validation.release()
     var changes = scene_edits.compute_source_changes(ref_of(project), unsafe: read(draft))
     defer: scene_edits.release_source_changes(ref_of(changes))
+    var res_changes = resource_model.compute_resource_source_changes(ref_of(project), unsafe: read(draft))
+    defer: resource_model.release_resource_source_changes(ref_of(res_changes))
     var changes_json = scene_edits.source_changes_to_json(changes)
     defer: changes_json.release()
+    var res_changes_json = resource_model.resource_source_changes_to_json(res_changes)
+    defer: res_changes_json.release()
+    append_json_array(ref_of(changes_json), res_changes_json)
     var effective_json = scene_edits.compute_effective_changes(ref_of(project), unsafe: read(draft))
     defer: effective_json.release()
+    var resource_effective = resource_model.compute_resource_effective_changes(
+        ref_of(project), unsafe: read(draft),
+    )
+    defer: resource_effective.release()
+    append_json_array(ref_of(effective_json), resource_effective)
     var result = json.make_object()
     result.set_bool("valid", validation.valid)
     result.set_bool("runner_checked", validation.runner_checked)
@@ -839,8 +1067,9 @@ public function handle_draft_validate(
     result.set("changes", changes_json.clone())
     result.set("source_changes", changes_json.clone())
     result.set("effective_changes", effective_json.clone())
+    result.set_int("change_count", (long<-changes.len()) + (long<-res_changes.len()))
     result.set_int("effective_change_count", long<-effective_json.array_len())
-    result.set_int("changed_document_count", long<-changed_document_count(changes))
+    result.set_int("changed_document_count", long<-combined_changed_document_count(changes, res_changes))
     result.set_int("draft_version", unsafe: read(draft).version)
     result.set("evidence", build_draft_evidence(ref_of(project), unsafe: read(draft)))
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
@@ -867,15 +1096,25 @@ public function handle_draft_diff(
         ))
     var changes = scene_edits.compute_source_changes(ref_of(project), unsafe: read(draft))
     defer: scene_edits.release_source_changes(ref_of(changes))
+    var res_changes = resource_model.compute_resource_source_changes(ref_of(project), unsafe: read(draft))
+    defer: resource_model.release_resource_source_changes(ref_of(res_changes))
     var changes_json = scene_edits.source_changes_to_json(changes)
     defer: changes_json.release()
+    var res_changes_json = resource_model.resource_source_changes_to_json(res_changes)
+    defer: res_changes_json.release()
+    append_json_array(ref_of(changes_json), res_changes_json)
     var effective_json = scene_edits.compute_effective_changes(ref_of(project), unsafe: read(draft))
     defer: effective_json.release()
+    var resource_effective = resource_model.compute_resource_effective_changes(
+        ref_of(project), unsafe: read(draft),
+    )
+    defer: resource_effective.release()
+    append_json_array(ref_of(effective_json), resource_effective)
     var result = json.make_object()
     result.set_string("base_revision", unsafe: read(draft).base_revision.as_str())
     result.set_int("draft_version", unsafe: read(draft).version)
-    result.set_int("changed_document_count", long<-changed_document_count(changes))
-    result.set_int("change_count", long<-changes.len())
+    result.set_int("changed_document_count", long<-combined_changed_document_count(changes, res_changes))
+    result.set_int("change_count", (long<-changes.len()) + (long<-res_changes.len()))
     result.set("changes", changes_json.clone())
     result.set("source_changes", changes_json.clone())
     result.set("effective_changes", effective_json.clone())
@@ -1074,6 +1313,53 @@ function recheck_draft_dependencies(
                 value = errors.RuntimeError(code = string.String.from_str(code), message = message),
             ))
         index += 1
+    var loaded_resources = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
+        return Result[Option[errors.RuntimeError], errors.RuntimeError].failure(error = failure)
+    defer: resource_model.release_loaded_resources(ref_of(loaded_resources))
+    if loaded_resources.len() != draft.resources.len():
+        var message = string.String.create()
+        message.append("project resource document set changed after draft validation; reload and revalidate the draft")
+        return Result[Option[errors.RuntimeError], errors.RuntimeError].success(value = Option[errors.RuntimeError].some(
+            value = errors.RuntimeError(code = string.String.from_str("BOBA_STALE_DEPENDENCY"), message = message),
+        ))
+    var rindex: ptr_uint = 0
+    while rindex < draft.resources.len():
+        let rdp = draft.resources.get(rindex) else:
+            break
+        let dres = unsafe: read(rdp)
+        var found_resource = false
+        var lrindex: ptr_uint = 0
+        while lrindex < loaded_resources.len():
+            let lrp = loaded_resources.get(lrindex) else:
+                break
+            let loaded_res = unsafe: read(lrp)
+            if loaded_res.id.as_str().equal(dres.resource_id.as_str()):
+                found_resource = true
+                if not loaded_res.content_hash.as_str().equal(dres.base_hash.as_str()) or
+                    not loaded_res.rel_path.as_str().equal(dres.path.as_str()):
+                    var message = string.String.create()
+                    var code = "BOBA_STALE_DEPENDENCY"
+                    if dres.path.as_str().equal(changed_doc_path):
+                        code = "BOBA_CONFLICT"
+                        message.append("source resource document changed outside Boba")
+                    else:
+                        message.append("dependency resource '")
+                        message.append(dres.resource_id.as_str())
+                        message.append("' changed or moved outside Boba after validation; reload and revalidate")
+                    return Result[Option[errors.RuntimeError], errors.RuntimeError].success(value = Option[errors.RuntimeError].some(
+                        value = errors.RuntimeError(code = string.String.from_str(code), message = message),
+                    ))
+                break
+            lrindex += 1
+        if not found_resource:
+            var message = string.String.create()
+            message.append("dependency resource '")
+            message.append(dres.resource_id.as_str())
+            message.append("' disappeared after draft validation")
+            return Result[Option[errors.RuntimeError], errors.RuntimeError].success(value = Option[errors.RuntimeError].some(
+                value = errors.RuntimeError(code = string.String.from_str("BOBA_STALE_DEPENDENCY"), message = message),
+            ))
+        rindex += 1
     return Result[Option[errors.RuntimeError], errors.RuntimeError].success(value = Option[errors.RuntimeError].none())
 
 
@@ -1125,23 +1411,138 @@ public function handle_draft_commit(
         ))
     var changes = scene_edits.compute_source_changes(ref_of(project), unsafe: read(draft_ptr))
     defer: scene_edits.release_source_changes(ref_of(changes))
-    if changes.len() == 0:
+    var res_changes = resource_model.compute_resource_source_changes(ref_of(project), unsafe: read(draft_ptr))
+    defer: resource_model.release_resource_source_changes(ref_of(res_changes))
+    if changes.len() == 0 and res_changes.len() == 0:
         var diag = protocol.diag_basic("BOBA_EMPTY_TRANSACTION", "draft has no authored changes")
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
             protocol.diagnostics_one(diag), 1,
         ))
-    if changed_document_count(changes) > 1:
+    if combined_changed_document_count(changes, res_changes) > 1:
         var diag = protocol.diag_basic("BOBA_MULTI_DOCUMENT_UNSUPPORTED", "multi-document transactions are not supported")
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
             protocol.diagnostics_one(diag), 1,
         ))
-    if changes.len() != 1:
+    if changes.len() + res_changes.len() != 1:
         var diag = protocol.diag_basic("BOBA_MULTI_CHANGE_UNSUPPORTED", "commit supports one authored source change")
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
             protocol.diagnostics_one(diag), 1,
+        ))
+    var validation = validate_draft(ref_of(project), unsafe: read(draft_ptr)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    defer: validation.release()
+    if not validation.valid:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+            meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
+            validation.diagnostics.clone(), 1,
+        ))
+    var commit_evidence = build_draft_evidence(ref_of(project), unsafe: read(draft_ptr))
+    defer: commit_evidence.release()
+    var combined_changes_json = scene_edits.source_changes_to_json(changes)
+    defer: combined_changes_json.release()
+    var res_changes_json = resource_model.resource_source_changes_to_json(res_changes)
+    defer: res_changes_json.release()
+    append_json_array(ref_of(combined_changes_json), res_changes_json)
+    if res_changes.len() == 1:
+        let rchange_ptr = res_changes.get(0) else:
+            return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "resource change missing")
+        let rchange = unsafe: read(rchange_ptr)
+        let dres_index_opt = resource_model.find_draft_resource_index(
+            unsafe: read(draft_ptr), rchange.resource_id.as_str(),
+        )
+        let dres_index = dres_index_opt else:
+            return doc_util.fail[protocol.ResponseOutcome]("BOBA_MISSING_TARGET", "changed resource is not in the draft")
+        let dres_ptr = unsafe: read(draft_ptr).resources.get(dres_index) else:
+            return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "changed resource missing")
+        let dres = unsafe: read(dres_ptr)
+        var doc_json = resource_mod.resource_document_to_json(dres.current_doc)
+        defer: doc_json.release()
+        var rendered = json.render_json_pretty(doc_json)
+        defer: rendered.release()
+        rendered.push_byte(10)
+        var after_hash = io_util.sha256_text(rendered.as_str())
+        defer: after_hash.release()
+        let stale_opt = recheck_draft_dependencies(
+            ref_of(project), unsafe: read(draft_ptr), dres.path.as_str(),
+        ) else as failure:
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        match stale_opt:
+            Option.some as stale_err:
+                var diag = protocol.diag_basic(stale_err.value.code.as_str(), stale_err.value.message.as_str())
+                stale_err.value.release()
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
+                    protocol.diagnostics_one(diag), 1,
+                ))
+            Option.none:
+                pass
+        var target_abs = try project_mod.resolve_existing_path(project.root.as_str(), dres.path.as_str())
+        defer: target_abs.release()
+        var current_disk_hash = io_util.sha256_file(target_abs.as_str()) else as failure:
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        defer: current_disk_hash.release()
+        if not current_disk_hash.as_str().equal(dres.base_hash.as_str()):
+            var diag = protocol.diag_with_target("BOBA_CONFLICT", "source resource document changed outside Boba", array[str, 1](dres.path.as_str()).as_span())
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
+                protocol.diagnostics_one(diag), 1,
+            ))
+        var new_revision = st.next_revision_id()
+        defer: new_revision.release()
+        var previous_revision = string.String.from_str(st.revision.as_str())
+        defer: previous_revision.release()
+        var before_document_json = resource_mod.resource_document_to_json(dres.base_doc)
+        var after_document_json = resource_mod.resource_document_to_json(dres.current_doc)
+        var rec = state_mod.CommitRecord(
+            revision = string.String.from_str(new_revision.as_str()),
+            previous = string.String.from_str(previous_revision.as_str()),
+            kind = string.String.from_str("commit"),
+            path = string.String.from_str(dres.path.as_str()),
+            scene = string.String.from_str(dres.resource_id.as_str()),
+            node = string.String.from_str(dres.resource_id.as_str()),
+            component = string.String.create(),
+            type_id = string.String.from_str(rchange.type_id.as_str()),
+            field = string.String.from_str(rchange.field.as_str()),
+            before_value = value_mod.field_bool(false),
+            after_value = value_mod.field_bool(false),
+            before_hash = string.String.from_str(dres.base_hash.as_str()),
+            after_hash = string.String.from_str(after_hash.as_str()),
+            undo_of = string.String.create(),
+            edit_kind = string.String.from_str(rchange.kind.as_str()),
+            before_document = before_document_json,
+            after_document = after_document_json,
+        )
+        st.history.push(rec)
+        st.revision.release()
+        st.revision = string.String.from_str(new_revision.as_str())
+        st.next_revision += 1ul
+        let publish = try publish_document(
+            ref_of(project),
+            st,
+            "commit",
+            dres.path.as_str(),
+            rendered.as_str(),
+            dres.base_hash.as_str(),
+            after_hash.as_str(),
+            meta.transaction.as_str(),
+        )
+        let _ = publish
+        var result = json.make_object()
+        result.set_bool("committed", true)
+        result.set_string("revision", new_revision.as_str())
+        result.set_string("previous_revision", previous_revision.as_str())
+        result.set_string("path", dres.path.as_str())
+        result.set_string("resource", dres.resource_id.as_str())
+        result.set_string("kind", rchange.kind.as_str())
+        result.set("change", clone_first_array_value(combined_changes_json))
+        result.set("source_changes", combined_changes_json.clone())
+        result.set("evidence", commit_evidence.clone())
+        result.set_string("transaction", meta.transaction.as_str())
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+            meta.request_id.as_str(), new_revision.as_str(), false, 0, result,
         ))
     let change_ptr = changes.get(0) else:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "change missing")
@@ -1152,14 +1553,6 @@ public function handle_draft_commit(
     let changed_doc_ptr = unsafe: read(draft_ptr).documents.get(changed_doc_index) else:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "changed document missing")
     let changed_doc = unsafe: read(changed_doc_ptr)
-    var validation = validate_draft(ref_of(project), unsafe: read(draft_ptr)) else as failure:
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-    defer: validation.release()
-    if not validation.valid:
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
-            meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft_ptr).version,
-            validation.diagnostics.clone(), 1,
-        ))
     var doc_json = composition.scene_document_to_json(changed_doc.current_doc)
     defer: doc_json.release()
     var rendered = json.render_json_pretty(doc_json)
@@ -1232,17 +1625,15 @@ public function handle_draft_commit(
         meta.transaction.as_str(),
     )
     let _ = publish
-    var changes_json = scene_edits.source_changes_to_json(changes)
-    defer: changes_json.release()
     var result = json.make_object()
     result.set_bool("committed", true)
     result.set_string("revision", new_revision.as_str())
     result.set_string("previous_revision", previous_revision.as_str())
     result.set_string("path", changed_doc.path.as_str())
     result.set_string("scene", change.scene.as_str())
-    result.set("change", clone_first_array_value(changes_json))
-    result.set("source_changes", changes_json.clone())
-    result.set("evidence", build_draft_evidence(ref_of(project), unsafe: read(draft_ptr)))
+    result.set("change", clone_first_array_value(combined_changes_json))
+    result.set("source_changes", combined_changes_json.clone())
+    result.set("evidence", commit_evidence.clone())
     result.set_string("transaction", meta.transaction.as_str())
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), new_revision.as_str(), false, 0, result,
@@ -1316,6 +1707,16 @@ function revalidate_history_restoration(
     var add_restored = composition.scene_catalog_add(ref_of(catalog), restored, ptr_of(project.schema)) else as failure:
         return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
     let _ = add_restored
+    var resource_snapshot = resource_model.build_resource_snapshot(ref_of(project), false, "") else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    defer: resource_snapshot.release()
+    var resource_catalog = resource_mod.resource_catalog_from_snapshot(
+        ptr_of(resource_snapshot), ptr_of(project.schema),
+    ) else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    defer: resource_catalog.release()
+    var resource_fp = resource_mod.resource_snapshot_fingerprint(ptr_of(resource_snapshot))
+    defer: resource_fp.release()
     var roots = history_playable_root_ids(ref_of(project), ptr_of(catalog))
     defer:
         var ri: ptr_uint = 0
@@ -1362,10 +1763,38 @@ function revalidate_history_restoration(
                     value = Option[json.JsonValue].some(value = diag),
                 )
         if resolved_ok:
+            var ref_check = resource_mod.validate_scene_resource_references(
+                resolved.scene, ptr_of(resource_catalog), ptr_of(project.schema),
+            )
+            match ref_check:
+                Result.success:
+                    pass
+                Result.failure as failure:
+                    var err = failure.error
+                    var code_s = string.String.from_str(err.code.as_str())
+                    var message_s = string.String.from_str(err.message.as_str())
+                    err.release()
+                    var msg = string.String.create()
+                    msg.append("undo would break resource references for playable root '")
+                    msg.append(root_id)
+                    msg.append("': ")
+                    msg.append(message_s.as_str())
+                    let diag = history_diag(
+                        "BOBA_INVARIANT", msg.as_str(), root_id,
+                        code_s.as_str(), message_s.as_str(), json.make_null(),
+                    )
+                    msg.release()
+                    code_s.release()
+                    message_s.release()
+                    resolved.release()
+                    return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                        value = Option[json.JsonValue].some(value = diag),
+                    )
             if runner_required and is_playable_scene(ref_of(project), root_id):
                 var diagnostics = json.make_array()
                 var root_valid = validate_flat_scene(
                     ref_of(project), ref_of(resolved.scene), ref_of(diagnostics),
+                    ptr_of(resource_snapshot), resource_fp.as_str(),
                 ) else as failure:
                     resolved.release()
                     diagnostics.release()
@@ -1414,6 +1843,154 @@ function revalidate_history_restoration(
     return Result[Option[json.JsonValue], errors.RuntimeError].success(value = Option[json.JsonValue].none())
 
 
+function revalidate_resource_restoration(
+    project: ref[project_mod.Project],
+    restored: resource_mod.AuthoredResource,
+    restored_path: str,
+) -> Result[Option[json.JsonValue], errors.RuntimeError]:
+    var loaded = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    defer: resource_model.release_loaded_resources(ref_of(loaded))
+    var catalog = resource_mod.ResourceCatalog.create()
+    defer: catalog.release()
+    var index: ptr_uint = 0
+    while index < loaded.len():
+        let lp = loaded.get(index) else:
+            break
+        let item = unsafe: read(lp)
+        if not item.id.as_str().equal(restored.id.as_str()):
+            let added = resource_mod.resource_catalog_add(
+                ref_of(catalog), item.authored, ptr_of(project.schema), item.rel_path.as_str(),
+            ) else as failure:
+                return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+            let _ = added
+        index += 1
+    let restored_check = resource_mod.validate_resource_catalog(
+        ptr_of(catalog), ptr_of(project.schema),
+    )
+    let added_restored = resource_mod.resource_catalog_add(
+        ref_of(catalog), restored, ptr_of(project.schema), restored_path,
+    ) else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    let _ = added_restored
+    let catalog_valid = resource_mod.validate_resource_catalog(
+        ptr_of(catalog), ptr_of(project.schema),
+    )
+    match catalog_valid:
+        Result.success:
+            pass
+        Result.failure as failure:
+            var err = failure.error
+            var code_s = string.String.from_str(err.code.as_str())
+            var msg_s = string.String.from_str(err.message.as_str())
+            err.release()
+            var msg = string.String.create()
+            msg.append("undo would violate resource validation for '")
+            msg.append(restored.id.as_str())
+            msg.append("': ")
+            msg.append(msg_s.as_str())
+            let diag = history_diag(
+                "BOBA_INVARIANT", msg.as_str(), restored.id.as_str(),
+                code_s.as_str(), msg_s.as_str(), json.make_null(),
+            )
+            msg.release()
+            code_s.release()
+            msg_s.release()
+            return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                value = Option[json.JsonValue].some(value = diag),
+            )
+    let _ = restored_check
+    var snapshot = resource_mod.resource_snapshot_to_json(
+        ptr_of(catalog), ptr_of(project.schema),
+    ) else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    defer: snapshot.release()
+    var resource_fp = resource_mod.resource_snapshot_fingerprint(ptr_of(snapshot))
+    defer: resource_fp.release()
+    var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
+    var runner_required = schema_requires_runner_validation(ref_of(project))
+    var sindex: ptr_uint = 0
+    while sindex < scenes.len():
+        let sp = scenes.get(sindex) else:
+            break
+        let loaded_scene = unsafe: read(sp)
+        let refs_check = resource_mod.validate_scene_resource_references(
+            loaded_scene.document, ptr_of(catalog), ptr_of(project.schema),
+        )
+        match refs_check:
+            Result.success:
+                pass
+            Result.failure as failure:
+                var err = failure.error
+                var code_s = string.String.from_str(err.code.as_str())
+                var msg_s = string.String.from_str(err.message.as_str())
+                err.release()
+                var msg = string.String.create()
+                msg.append("undo would break resource references for '")
+                msg.append(loaded_scene.id.as_str())
+                msg.append("': ")
+                msg.append(msg_s.as_str())
+                let diag = history_diag(
+                    "BOBA_INVARIANT", msg.as_str(), loaded_scene.id.as_str(),
+                    code_s.as_str(), msg_s.as_str(), json.make_null(),
+                )
+                msg.release()
+                code_s.release()
+                msg_s.release()
+                return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                    value = Option[json.JsonValue].some(value = diag),
+                )
+        if runner_required and is_playable_scene(ref_of(project), loaded_scene.id.as_str()):
+            var diagnostics = json.make_array()
+            var root_valid = validate_flat_scene(
+                ref_of(project), ref_of(loaded_scene.document), ref_of(diagnostics),
+                ptr_of(snapshot), resource_fp.as_str(),
+            ) else as failure:
+                diagnostics.release()
+                return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+            if not root_valid:
+                var cause_code = string.String.from_str("BOBA_INVARIANT")
+                var cause_message = string.String.from_str("playable root failed runtime validation")
+                if diagnostics.array_len() > 0:
+                    var first_ptr = diagnostics.array_get(0)
+                    if first_ptr != null:
+                        match unsafe: read(first_ptr).get_string("code"):
+                            Option.some as value:
+                                cause_code.release()
+                                cause_code = string.String.from_str(value.value)
+                            Option.none:
+                                pass
+                        match unsafe: read(first_ptr).get_string("message"):
+                            Option.some as value:
+                                cause_message.release()
+                                cause_message = string.String.from_str(value.value)
+                            Option.none:
+                                pass
+                var msg = string.String.create()
+                msg.append("undo would violate invariants for playable root '")
+                msg.append(loaded_scene.id.as_str())
+                msg.append("': ")
+                msg.append(cause_code.as_str())
+                msg.append(": ")
+                msg.append(cause_message.as_str())
+                let diag = history_diag(
+                    "BOBA_INVARIANT", msg.as_str(), loaded_scene.id.as_str(),
+                    cause_code.as_str(), cause_message.as_str(), diagnostics,
+                )
+                msg.release()
+                cause_code.release()
+                cause_message.release()
+                diagnostics.release()
+                return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                    value = Option[json.JsonValue].some(value = diag),
+                )
+            diagnostics.release()
+        sindex += 1
+    return Result[Option[json.JsonValue], errors.RuntimeError].success(value = Option[json.JsonValue].none())
+
+
 public function handle_history_undo(
     project: ref[project_mod.Project],
     meta: ref[protocol.RequestMeta],
@@ -1451,6 +2028,84 @@ public function handle_history_undo(
             meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
         ))
     if not rec.before_document.is_null() and not rec.after_document.is_null():
+        var doc_format = ""
+        match rec.before_document.get_string("format"):
+            Option.some as fv:
+                doc_format = fv.value
+            Option.none:
+                pass
+        if doc_format.equal(resource_mod.RESOURCE_FORMAT):
+            var resource_before_copy = rec.before_document.clone()
+            defer: resource_before_copy.release()
+            var restored_resource = resource_mod.parse_resource_document_authored(
+                ptr_of(resource_before_copy), ptr_of(project.schema),
+            ) else as failure:
+                var diag = protocol.diag_basic(failure.code.as_str(), failure.message.as_str())
+                failure.release()
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
+                ))
+            defer: restored_resource.release()
+            let res_history_check = try revalidate_resource_restoration(
+                ref_of(project), restored_resource, rec.path.as_str(),
+            )
+            match res_history_check:
+                Option.some as diag_value:
+                    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                        meta.request_id.as_str(), st.revision.as_str(), false, 0,
+                        protocol.diagnostics_one(diag_value.value), 1,
+                    ))
+                Option.none:
+                    pass
+            var restored_res_json = resource_mod.resource_document_to_json(restored_resource)
+            defer: restored_res_json.release()
+            var res_rendered = json.render_json_pretty(restored_res_json)
+            defer: res_rendered.release()
+            res_rendered.push_byte(10)
+            var res_after_hash = io_util.sha256_text(res_rendered.as_str())
+            defer: res_after_hash.release()
+            var res_new_revision = st.next_revision_id()
+            defer: res_new_revision.release()
+            var res_previous_revision = string.String.from_str(st.revision.as_str())
+            defer: res_previous_revision.release()
+            var res_new_rec = state_mod.CommitRecord(
+                revision = string.String.from_str(res_new_revision.as_str()),
+                previous = string.String.from_str(res_previous_revision.as_str()),
+                kind = string.String.from_str("undo"),
+                path = string.String.from_str(rec.path.as_str()),
+                scene = string.String.from_str(rec.scene.as_str()),
+                node = string.String.from_str(rec.node.as_str()),
+                component = string.String.from_str(rec.component.as_str()),
+                type_id = string.String.from_str(rec.type_id.as_str()),
+                field = string.String.from_str(rec.field.as_str()),
+                before_value = value_mod.field_bool(false),
+                after_value = value_mod.field_bool(false),
+                before_hash = string.String.from_str(rec.after_hash.as_str()),
+                after_hash = string.String.from_str(res_after_hash.as_str()),
+                undo_of = string.String.from_str(rec.revision.as_str()),
+                edit_kind = string.String.from_str(rec.edit_kind.as_str()),
+                before_document = rec.after_document.clone(),
+                after_document = rec.before_document.clone(),
+            )
+            st.history.push(res_new_rec)
+            st.revision.release()
+            st.revision = string.String.from_str(res_new_revision.as_str())
+            st.next_revision += 1ul
+            let res_publish = try publish_document(
+                ref_of(project), st, "undo", rec.path.as_str(),
+                res_rendered.as_str(), rec.after_hash.as_str(), res_after_hash.as_str(), "",
+            )
+            let _ = res_publish
+            var res_result = json.make_object()
+            res_result.set_bool("undone", true)
+            res_result.set_string("undone_revision", rec.revision.as_str())
+            res_result.set_string("revision", res_new_revision.as_str())
+            res_result.set_string("path", rec.path.as_str())
+            res_result.set_string("resource", rec.scene.as_str())
+            res_result.set_string("scene", rec.scene.as_str())
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+                meta.request_id.as_str(), res_new_revision.as_str(), false, 0, res_result,
+            ))
         var before_copy = rec.before_document.clone()
         defer: before_copy.release()
         var restored_doc = composition.parse_scene_document_authored(
@@ -1543,7 +2198,14 @@ public function handle_history_undo(
         read(field_ptr).value = rec.before_value.clone()
     var validation_diags = json.make_array()
     defer: validation_diags.release()
-    let valid = try validate_flat_scene(ref_of(project), ref_of(new_doc), ref_of(validation_diags))
+    var legacy_snapshot = try resource_model.build_resource_snapshot(ref_of(project), false, "")
+    defer: legacy_snapshot.release()
+    var legacy_fp = resource_mod.resource_snapshot_fingerprint(ptr_of(legacy_snapshot))
+    defer: legacy_fp.release()
+    let valid = try validate_flat_scene(
+        ref_of(project), ref_of(new_doc), ref_of(validation_diags),
+        ptr_of(legacy_snapshot), legacy_fp.as_str(),
+    )
     if not valid:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
             meta.request_id.as_str(), st.revision.as_str(), false, 0, validation_diags.clone(), 1,

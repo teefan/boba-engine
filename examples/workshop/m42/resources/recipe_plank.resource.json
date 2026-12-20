@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "recipe.duration_ticks": 2,
+    "recipe.output_planks": 1,
+    "recipe.wood_cost": 2
+  },
+  "format": "boba.resource.v1",
+  "id": "recipe.plank",
+  "type": "workshop.recipe_definition"
+}

@@ -63,12 +63,16 @@ adapter and manifest paths.
 
 Discovery (`observe`): `capabilities`, `project.summary`, `schema.describe`,
 `scene.inspect`, `property.inspect`, `scene.impact`,
-`scene.override.apply_preview`, `graph.resolve`, `report.list`, `report.get`.
+`scene.override.apply_preview`, `resource.list`, `resource.inspect`,
+`resource.references`, `resource.impact`, `graph.resolve`, `report.list`,
+`report.get`.
 
 Authoring: `draft.begin` (edit), `property.set` (edit),
 `scene.override.revert` (edit), `scene.instance.make_unique` (edit),
-`scene.instance.unpack` (edit), `draft.validate` (edit), `draft.diff` (edit),
-`draft.commit` (commit), `draft.discard` (edit), `history.undo` (commit).
+`scene.instance.unpack` (edit), `resource.field.set` (edit),
+`resource.override.revert` (edit), `draft.validate` (edit), `draft.diff`
+(edit), `draft.commit` (commit), `draft.discard` (edit), `history.undo`
+(commit).
 
 Runtime/evidence (`simulate`): `runtime.legal_actions`, `runtime.seed`,
 `runtime.reset`, `runtime.step`, `runtime.replay`, `runtime.inspect`,
@@ -91,7 +95,7 @@ IDs). Structural/schema validation and resolution run for every authored scene
 document; game-specific runner invariants run only on configured playable
 roots (all scene documents if omitted). Reusable fragments therefore need not
 contain Lantern's complete gameplay roster. `project.summary` exposes
-`playable_scenes`.
+`playable_scenes` and discovered `resources`.
 
 ## Metadata and discovery reporting
 
@@ -248,6 +252,88 @@ forms in durable history. `history.undo` restores the exact authored document
 old v1 `drafts.json` and `state.json` history entries without the new optional
 fields remain readable.
 
+## Typed resources (M4.2)
+
+Resource documents live in `*.resource.json` under content roots with strict
+`boba.resource.v1` format (`schemas/boba.resource.schema.json`). Resource
+types are discovered from Milk Tea `@[boba_resource(...)]` structs through the
+descriptor; component/resource fields marked `@[boba_resource_ref(type_id =
+"...")]` have field kind `reference` and typed values `{"$asset": "asset.id"}`.
+Variant documents use `base` and explicit assignments; base cycles, type
+mismatches, missing fields/references, invalid values and cyclic strong
+references are rejected. See `docs/resources.md` for the full contract,
+tutorial, lifetimes, provenance, snapshot identity and failure semantics.
+
+### `resource.list` (`observe`)
+
+Input: `{type?, offset?, limit?, transaction?}`; `offset >= 0`, `limit` default
+1024 clamped to 4096. Output: `{resources:[{id,type,source,has_base,base?,
+field_count}], total, offset, limit, truncated, complete}`. Deterministic file
+order; pagination never silently omits entries (`truncated` tells the caller).
+
+### `resource.inspect` (`observe`)
+
+Input: `{resource, transaction?}`. Output includes `resource`, `type`,
+`type_version`, `schema_version`, `source`, `content_hash`, `resolved_hash`,
+`authored`, and `resolved` (`fields`, per-field `provenance` layers with
+`kind`/`owner`/`value`/`explicit`/`masked`/`writable`, and `editable` flags).
+Missing assets return `BOBA_RESOURCE_MISSING_REFERENCE`.
+
+### `resource.references` (`observe`)
+
+Input: `{resource, direction?: "both"|"dependencies"|"dependents", transitive?:
+bool, depth?: 1..32, limit?: 1..4096, transaction?}`. Output: `{resource,
+direction, transitive, depth, limit, dependencies, dependent_resources,
+dependent_scenes, dependents, edges, authored_edges, effective_edges,
+truncated, complete, roots_covered, total_edges_selected}`. Edges qualify
+source/destination, source document, scene root, resolved instance path, node,
+component, field, expected/actual destination type, edge kind and
+`reference_kind` (`authored`, `effective`, or `structural`). Nested, inherited
+and inline scene references are included. Unresolvable covered roots return
+`BOBA_ANALYSIS_INCOMPLETE` with `root`, `cause` and `failures`; never a
+successful empty result.
+
+### `resource.impact` (`observe`)
+
+Input: `{resource, field, value, transaction?}`. Decodes and validates a
+temporary candidate overlay without writing. Output: `{resource, type, field,
+proposed_value, assignment, effective, changed_effective_fields,
+masked_inheritance, changed_consumers, masked_consumers, structural_consumers,
+unresolved_dependencies, gameplay_measured:false, evidence_status:
+"structural_preview_not_gameplay", analysis_complete, root_scopes,
+roots_covered}`. Changed, masked and merely structural consumers are distinct;
+`gameplay_measured` is always false for previews. Unresolved analysis returns
+`BOBA_IMPACT_INCOMPLETE` with root/cause/failures.
+
+### `resource.field.set` (`edit`)
+
+Input: `{resource, field, value}` with `transaction`,
+`expected_revision`, `expected_draft_version` and optional `idempotency_key`.
+Enforces type/range/editability and typed reference existence/type; mutates one
+authored field in the selected draft resource only. Output: `{resource, type,
+field, before, after, had_explicit_assignment, committed:false, kind:
+"resource.field.set", draft_version}`. Rejections leave bytes/version
+unchanged.
+
+### `resource.override.revert` (`edit`)
+
+Input: `{resource, field}` with draft envelope. Removes exactly one explicit
+variant assignment so inheritance resumes. Output: `{reverted:true, resource,
+type, field, before, after, removed_value, kind:"resource.override.revert",
+draft_version}`. Other-owner/base assignments reject with `BOBA_NOT_OWNER` or
+`BOBA_OVERRIDE_NOT_FOUND`.
+
+`property.set` on scene reference fields validates typed asset references
+(including nested v2 paths). `draft.diff`/`draft.validate` include resource
+source/effective changes and evidence (`resource_documents`,
+`resources_fingerprint`); `draft.commit` supports one resource document per
+commit, rechecks scene+resource hashes/file sets, persists authored before/after
+resource history and crash-recovers; `history.undo` revalidates resource
+catalogs/references and dependent playable roots before restoring. Runtime and
+scenario requests carry a deterministic `boba.resources.v1` snapshot and its
+fingerprint; old snapshots after resource content changes reject with
+`BOBA_STALE_RESOURCE_SNAPSHOT`; reports remain readable with `stale:true`.
+
 ## Stable error codes
 
 | Family | Codes |
@@ -256,7 +342,7 @@ fields remain readable.
 | Documents | `BOBA_JSON_SYNTAX`, `BOBA_DUPLICATE_KEY`, `BOBA_FORMAT_VERSION`, `BOBA_DOCUMENT_FIELD`, `BOBA_DOCUMENT_TYPE`, `BOBA_DUPLICATE_ID`, `BOBA_LIMIT`, `BOBA_SCHEMA_FIELD`, `BOBA_SCHEMA_DUPLICATE`, `BOBA_SCHEMA_UNSUPPORTED` |
 | Compiler/metadata | `BOBA_METADATA_SOURCE`, `BOBA_COMPILER_INSPECT_UNAVAILABLE`, `BOBA_COMPILER_PARSE_FAILED`, `BOBA_COMPILER_SCHEMA`, `BOBA_COMPILER_SCHEMA_UNSUPPORTED`, `BOBA_STALE_DESCRIPTOR`, `BOBA_STABLE_ID_CHANGED`, `BOBA_ATTRIBUTE_MISSING`, `BOBA_ATTRIBUTE_ARGUMENT` |
 | Schema/value | `BOBA_UNKNOWN_TYPE`, `BOBA_UNKNOWN_FIELD`, `BOBA_MISSING_FIELD`, `BOBA_TYPE`, `BOBA_RANGE`, `BOBA_ENUM_VALUE`, `BOBA_READ_ONLY_FIELD`, `BOBA_DUPLICATE_COMPONENT`, `BOBA_MISSING_REQUIREMENT`, `BOBA_COMPONENT_CONFLICT` |
-| Composition | `BOBA_MISSING_REFERENCE`, `BOBA_INHERITANCE_CYCLE`, `BOBA_INSTANCE_CYCLE`, `BOBA_OVERRIDE_CONFLICT`, `BOBA_INVALID_PARENT`, `BOBA_EXPANSION_LIMIT`, `BOBA_RESERVED_ID`, `BOBA_OUTSIDE_REFERENCE` |
+| Composition/resources | `BOBA_MISSING_REFERENCE`, `BOBA_INHERITANCE_CYCLE`, `BOBA_INSTANCE_CYCLE`, `BOBA_OVERRIDE_CONFLICT`, `BOBA_INVALID_PARENT`, `BOBA_EXPANSION_LIMIT`, `BOBA_RESERVED_ID`, `BOBA_OUTSIDE_REFERENCE`, `BOBA_RESOURCE_TYPE`, `BOBA_RESOURCE_MISSING_REFERENCE`, `BOBA_RESOURCE_BASE_TYPE`, `BOBA_RESOURCE_WRONG_TYPE`, `BOBA_RESOURCE_CYCLE`, `BOBA_STALE_RESOURCE_SNAPSHOT`, `BOBA_ANALYSIS_INCOMPLETE`, `BOBA_IMPACT_INCOMPLETE`, `BOBA_MISSING_RECIPE_BINDING`, `BOBA_AMBIGUOUS_RECIPE_SOURCE` |
 | Draft/transactions | `BOBA_UNKNOWN_TRANSACTION`, `BOBA_STALE_REVISION`, `BOBA_STALE_DRAFT`, `BOBA_STALE_SCHEMA`, `BOBA_STALE_DEPENDENCY`, `BOBA_NOT_OWNER`, `BOBA_CONFLICT`, `BOBA_OVERRIDE_NOT_FOUND`, `BOBA_EMPTY_TRANSACTION`, `BOBA_MULTI_DOCUMENT_UNSUPPORTED`, `BOBA_MULTI_CHANGE_UNSUPPORTED`, `BOBA_STALE_VALUE`, `BOBA_IDEMPOTENCY_CONFLICT`, `BOBA_NOTHING_TO_UNDO`, `BOBA_HISTORY_CORRUPT`, `BOBA_RECOVERY_CONFLICT` |
 | Runner/evidence | `BOBA_RUNNER_MISSING`, `BOBA_RUNNER_MISMATCH`, `BOBA_RUNNER_FAILED`, `BOBA_SCENARIO_ASSERTION`, `BOBA_SNAPSHOT_REPLAY`, `BOBA_INVARIANT` |
 

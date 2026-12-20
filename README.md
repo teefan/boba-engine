@@ -2,30 +2,32 @@
 
 Boba is an independent Milk Tea game engine and authoring kernel built on the
 pinned Milk Tea 0.39.1 toolchain. The repository implements the M0–M3 first
-usable loop, M3.5 foundation hardening, M3.6 correctness closeout, and M4.1
-scene composition and safe overrides: a generic one-shot JSON CLI, a runtime
-`World`/ECS core with authored v2 scene resolution and provenance, persistent
-draft transactions with validation, undo and recovery, deterministic trusted
-runners with reproducible build identity, scenario assertions, causal event
-reports, and three headless fixtures (**Lantern**, **Orchard**, and
-**Workshop**). M4.1 adds reusable nested scenes/variants/inline definitions,
-field overrides with source ownership, impact/masking previews, single-document
-make-unique and unpack, and a compiled Milk Tea consumer example.
+usable loop, M3.5 foundation hardening, M3.6 correctness closeout, M4.1 scene
+composition and safe overrides, and M4.2 typed resources and dependency
+tracking: a generic one-shot JSON CLI, a runtime `World`/ECS core with authored
+v2 scene resolution and provenance, typed resource catalogs/variants/reference
+snapshots, persistent draft transactions with validation, undo and recovery,
+deterministic trusted runners with reproducible build identity, scenario
+assertions, causal event reports, and three headless fixtures (**Lantern**,
+**Orchard**, and **Workshop**). M4.2 adds reusable `boba.resource.v1` assets,
+typed asset references and bindings, resource variants, dependency and impact
+queries, resource draft edits/reverts with durable commit/undo/recovery, and a
+compiled Milk Tea resource consumer example.
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `packages/runtime` | `boba.runtime` library: strict JSON, values/schema, IDs, World, hierarchy, transforms, components, schedule, events/trace, snapshots, v1 scenes, authored v2 composition/resolver/provenance |
+| `packages/runtime` | `boba.runtime` library: strict JSON, values/schema, IDs, World, hierarchy, transforms, components, schedule, events/trace, snapshots, v1 scenes, authored v2 composition/resolver/provenance, typed resources/variants/snapshots |
 | `packages/dev` | `boba.dev` library: isolated compiler metadata reader, project model, provenance/fingerprints, adapter generator, drafts/state/recovery/idempotency, runner client, scenarios/reports, operations registry |
 | `apps/cli` | `boba` generic request CLI and convenience commands |
 | `examples/lantern` | Lantern turn-based encounter fixture, annotated schema source, descriptor, content, scenarios, runner |
 | `examples/orchard` | Orchard second fixture with different component vocabulary, text/bool fields, scenarios, runner |
 | `examples/workshop` | Workshop third fixture: crafting station, inventory, recipe, production queue, deterministic ticks, scenarios, runner |
 | `tests/` | Cross-package in-language tests |
-| `tools/` | Build, verification, memory checks, scripted demo, M3.5/M3.6/M4.1 integration suites, composition consumer, benchmark probe/report |
+| `tools/` | Build, verification, memory checks, scripted demo, M3.5/M3.6/M4.1/M4.2 integration suites, scene/resource compiled consumers, benchmark probe/report |
 | `docs/` | Audit/handoff reports, toolchain/compiler compatibility, CLI/protocol, decisions, migrations, benchmarks, transcript |
-| `schemas/` | Published JSON Schema documents for project/descriptor/scene/scenario/snapshot formats |
+| `schemas/` | Published JSON Schema documents for project/descriptor/scene/resource/resource-snapshot/scenario/snapshot formats |
 
 ## Quick start
 
@@ -35,9 +37,11 @@ Tea compiler, and Valgrind for memory diagnostics. `toolchain.env` pins
 `MTC_BIN=/path/to/mtc` if needed.
 
 ```sh
-./tools/verify.sh     # check-toolchain, pre-regeneration artifact check, build, tests, sanitizers, memory, M3.5/M3.6/M4.1 suites, demo transcript
+./tools/verify.sh     # check-toolchain, pre-regeneration artifact check, build, tests, sanitizers, memory, M3.5/M3.6/M4.1/M4.2 suites, both consumers, demo transcript
 python3 tools/m41_scene_demo.py       # nested scene composition story with fresh working files
 python3 tools/m41_scene_cases_test.py # M4.1 behavior, limits, recovery, compatibility cases
+python3 tools/m42_resource_demo.py    # typed resource acceptance story (A/B/C Workshop table)
+python3 tools/m42_resource_cases_test.py # M4.2 behavior, regressions, recovery, genericity cases
 ./tools/demo.sh       # build and run the nine-step scripted demonstration
 ./tools/memory_check.sh
 python3 tools/benchmark.py > /tmp/boba-benchmarks.md
@@ -71,6 +75,11 @@ chains, address encoding, ownership/cleanup, detach operations and limitations.
 The composition fixture lives in `examples/lantern/composition/` and is
 installed into a temporary project by the M4.1 demo/case scripts so the
 original Lantern encounter and transcript are unchanged.
+`docs/resources.md` is the M4.2 tutorial and contract for typed resources,
+variants, reference semantics, lifetimes, snapshots, public operations and
+failure handling. Resource fixtures and their Workshop scenes live in
+`examples/workshop/m42/` and are installed into temporary projects by the M4.2
+demo/case scripts and the compiled resource consumer.
 `docs/transcripts/demo.txt` is generated by `tools/demo.py` and checked by the
 verification gate.
 
@@ -101,10 +110,11 @@ See `docs/compiler_integration.md`, `docs/toolchain.md`, and
 Implemented: M0 bootstrap, M1 runtime, M2 authoring kernel, M3 agent proof,
 M3.5 foundation hardening (audit report in `docs/m35-audit.md`, handoff in
 `docs/m35-handoff.md`), M3.6 correctness closeout (handoff in
-`docs/m36-handoff.md`), and M4.1 scene composition and safe overrides (tutorial
-in `docs/scene-composition.md`, handoff in `docs/m41-handoff.md`). Cross-document
-apply remains preview-only until M4.3; resource management (M4.2), save-game
-migration (M4.4), presentation, graphical editor and advanced assets are
-intentionally deferred. Live compiler inspection (`mtc inspect`) remains an
-unresolved external blocker in 0.39.1; all fallback metadata modes are explicit
-and reported.
+`docs/m36-handoff.md`), M4.1 scene composition and safe overrides (tutorial
+in `docs/scene-composition.md`, handoff in `docs/m41-handoff.md`), and M4.2
+typed resources and dependency tracking (tutorial in `docs/resources.md`,
+handoff in `docs/m42-handoff.md`). Cross-document apply remains preview-only
+until M4.3; save-game migration (M4.4), presentation, graphical editor,
+binary packing/importers and advanced assets are intentionally deferred. Live
+compiler inspection (`mtc inspect`) remains an unresolved external blocker in
+0.39.1; all fallback metadata modes are explicit and reported.
