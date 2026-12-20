@@ -602,6 +602,83 @@ extending World:
     public function schema_ptr() -> ptr[schema_mod.SchemaRegistry]?:
         return this.schema
 
+    function validate_live_resource_bindings(
+        catalog: ptr[resource_mod.ResourceCatalog],
+        registry: ptr[schema_mod.SchemaRegistry],
+    ) -> Result[bool, errors.RuntimeError]:
+        var offset: ptr_uint = 0
+        while true:
+            let index = this.nodes.next_present(offset) else:
+                break
+            offset = index + 1
+            let row_ptr = this.nodes.get(uint<-index) else:
+                continue
+            let row_id = unsafe: read(row_ptr).id.as_str()
+            var cindex: ptr_uint = 0
+            while cindex < this.columns.len():
+                let cp = this.columns.get(cindex) else:
+                    break
+                let column = unsafe: read(cp)
+                if not column.rows.has(uint<-index):
+                    cindex += 1
+                    continue
+                let def_ptr = unsafe: read(registry).find_component(column.type_id.as_str()) else:
+                    cindex += 1
+                    continue
+                let def_fields = unsafe: read(def_ptr).fields
+                let bag_ptr = column.rows.get(uint<-index)
+                if bag_ptr == null:
+                    cindex += 1
+                    continue
+                let bag = unsafe: read(bag_ptr)
+                var findex: ptr_uint = 0
+                while findex < def_fields.len() and findex < bag.values.len():
+                    let fd_ptr = def_fields.get(findex) else:
+                        break
+                    let val_ptr = bag.values.get(findex) else:
+                        break
+                    let fd = unsafe: read(fd_ptr)
+                    if fd.kind == value_mod.FieldKind.reference:
+                        let dest_id = unsafe: read(val_ptr).text_value.as_str()
+                        let dest_entry = unsafe: read(catalog).find_entry(dest_id) else:
+                            var message = string.String.create()
+                            message.append("live node '")
+                            message.append(row_id)
+                            message.append("' component '")
+                            message.append(column.type_id.as_str())
+                            message.append("' field '")
+                            message.append(fd.id.as_str())
+                            message.append("' references missing asset '")
+                            message.append(dest_id)
+                            message.append("'")
+                            return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                                code = string.String.from_str("BOBA_RESOURCE_MISSING_REFERENCE"),
+                                message = message,
+                            ))
+                        let dest_type = unsafe: read(dest_entry).type_id.as_str()
+                        if not dest_type.equal(fd.reference_type_id.as_str()):
+                            var message = string.String.create()
+                            message.append("live node '")
+                            message.append(row_id)
+                            message.append("' component '")
+                            message.append(column.type_id.as_str())
+                            message.append("' field '")
+                            message.append(fd.id.as_str())
+                            message.append("' expects resource type '")
+                            message.append(fd.reference_type_id.as_str())
+                            message.append("' but '")
+                            message.append(dest_id)
+                            message.append("' has type '")
+                            message.append(dest_type)
+                            message.append("'")
+                            return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                                code = string.String.from_str("BOBA_RESOURCE_WRONG_TYPE"),
+                                message = message,
+                            ))
+                    findex += 1
+                cindex += 1
+        return Result[bool, errors.RuntimeError].success(value = true)
+
     public editable function attach_resource_catalog(catalog: ptr[resource_mod.ResourceCatalog]) -> Result[bool, errors.RuntimeError]:
         let registry = this.schema else:
             return Result[bool, errors.RuntimeError].failure(
@@ -609,8 +686,23 @@ extending World:
             )
         var cloned = resource_mod.clone_resource_catalog(catalog, registry) else as failure:
             return Result[bool, errors.RuntimeError].failure(error = failure)
+        var fingerprint = resource_mod.resource_catalog_fingerprint(ptr_of(cloned), registry) else as failure:
+            cloned.release()
+            return Result[bool, errors.RuntimeError].failure(error = failure)
+        var bindings_ok = true
+        match this.validate_live_resource_bindings(ptr_of(cloned), registry):
+            Result.success:
+                pass
+            Result.failure as failure:
+                bindings_ok = false
+                cloned.release()
+                fingerprint.release()
+                return Result[bool, errors.RuntimeError].failure(error = failure.error)
+        let _ = bindings_ok
         this.resources.release()
         this.resources = cloned
+        this.resources_fingerprint.release()
+        this.resources_fingerprint = fingerprint
         return Result[bool, errors.RuntimeError].success(value = true)
 
     public function resolve_resource(resource_id: str, expected_type: str) -> Result[resource_mod.ResolvedResource, errors.RuntimeError]:
@@ -2645,7 +2737,6 @@ extending World:
             Result.failure as failure:
                 forked.release()
                 return Result[World, errors.RuntimeError].failure(error = failure.error)
-        forked.set_resources_fingerprint(this.resources_fingerprint.as_str())
         return Result[World, errors.RuntimeError].success(value = forked)
 
     public editable function restore_rng(state_value: ulong, increment_value: ulong) -> void:

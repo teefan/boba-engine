@@ -76,6 +76,13 @@ function transform_path_for_edge(path: vec.Vec[string.String]) -> vec.Vec[string
     return copy
 
 
+function append_key_part(key: ref[string.String], part: str) -> void:
+    fmt_mod.append_ptr_uint(key, part.len)
+    key.push_byte(58)
+    key.append(part)
+    key.push_byte(59)
+
+
 function make_sort_key(
     source: str,
     destination: str,
@@ -83,28 +90,29 @@ function make_sort_key(
     reference_kind: str,
     source_document: str,
     root_scene: str,
+    path: vec.Vec[string.String],
     node: str,
     component: str,
     field: str,
 ) -> string.String:
     var key = string.String.create()
-    key.append(source)
-    key.push_byte(31)
-    key.append(destination)
-    key.push_byte(31)
-    key.append(edge_kind)
-    key.push_byte(31)
-    key.append(reference_kind)
-    key.push_byte(31)
-    key.append(source_document)
-    key.push_byte(31)
-    key.append(root_scene)
-    key.push_byte(31)
-    key.append(node)
-    key.push_byte(31)
-    key.append(component)
-    key.push_byte(31)
-    key.append(field)
+    append_key_part(ref_of(key), source)
+    append_key_part(ref_of(key), destination)
+    append_key_part(ref_of(key), edge_kind)
+    append_key_part(ref_of(key), reference_kind)
+    append_key_part(ref_of(key), source_document)
+    append_key_part(ref_of(key), root_scene)
+    fmt_mod.append_ptr_uint(ref_of(key), path.len)
+    key.push_byte(59)
+    var pi: ptr_uint = 0
+    while pi < path.len():
+        let pp = path.get(pi) else:
+            break
+        append_key_part(ref_of(key), unsafe: read(pp).as_str())
+        pi += 1
+    append_key_part(ref_of(key), node)
+    append_key_part(ref_of(key), component)
+    append_key_part(ref_of(key), field)
     return key
 
 
@@ -125,7 +133,7 @@ function add_edge_unique(
 ) -> void:
     var sort_key = make_sort_key(
         source, destination, edge_kind, reference_kind,
-        source_document, root_scene, node, component, field,
+        source_document, root_scene, path, node, component, field,
     )
     var index: ptr_uint = 0
     while index < edges.len():
@@ -710,11 +718,15 @@ public function handle_resource_references(
     var max_depth = try doc_util.opt_int(args, "depth", 32)
     if max_depth < 1 or max_depth > 32:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_DOCUMENT_FIELD", "depth must be between 1 and 32")
+    var offset = try doc_util.opt_int(args, "offset", 0)
+    if offset < 0:
+        return doc_util.fail[protocol.ResponseOutcome]("BOBA_DOCUMENT_FIELD", "offset must be >= 0")
     var limit = try doc_util.opt_int(args, "limit", 1024)
     if limit < 1:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_DOCUMENT_FIELD", "limit must be positive")
     if limit > 4096:
         limit = 4096
+    var fetch_limit = 4096
     var resources = build_selected_resource_catalog(ref_of(project), ref_of(meta)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: resources.release()
@@ -848,7 +860,7 @@ public function handle_resource_references(
                     break
                 let edge = unsafe: read(ep)
                 if edge.source.as_str().equal(node_id):
-                    if selected_edges.len() >= ptr_uint<-limit:
+                    if selected_edges.len() >= ptr_uint<-fetch_limit:
                         truncation = true
                         break
                     let found_edge = find_edge_index_in_list(selected_edges, edge.sort_key.as_str())
@@ -906,7 +918,7 @@ public function handle_resource_references(
                     break
                 let edge = unsafe: read(ep)
                 if edge.destination.as_str().equal(node_id):
-                    if selected_edges.len() >= ptr_uint<-limit:
+                    if selected_edges.len() >= ptr_uint<-fetch_limit:
                         truncation = true
                         break
                     let found_edge = find_edge_index_in_list(selected_edges, edge.sort_key.as_str())
@@ -930,11 +942,30 @@ public function handle_resource_references(
                 break
             head += 1
     sort_edges_by_key(ref_of(selected_edges))
+    let fetched_edges = selected_edges.len()
+    var page_start: ptr_uint = ptr_uint<-offset
+    if page_start > fetched_edges:
+        page_start = fetched_edges
+    var page_end = page_start + ptr_uint<-limit
+    if page_end > fetched_edges:
+        page_end = fetched_edges
+    var page_edges = vec.Vec[ResourceEdge].create()
+    var page_edges_ok = false
+    defer:
+        if not page_edges_ok:
+            release_edges(ref_of(page_edges))
+    var page_i = page_start
+    while page_i < page_end:
+        let pep = selected_edges.get(page_i) else:
+            break
+        push_edge_copy(ref_of(page_edges), unsafe: read(pep))
+        page_i += 1
     var result = json.make_object()
     result.set_string("resource", resource_id.as_str())
     result.set_string("direction", direction.as_str())
     result.set_bool("transitive", transitive)
     result.set_int("depth", max_depth)
+    result.set_int("offset", offset)
     result.set_int("limit", limit)
     result.set("dependencies", string_vec_to_json(dependencies))
     result.set("dependent_resources", string_vec_to_json(dependent_resources))
@@ -953,12 +984,12 @@ public function handle_resource_references(
         dependents_all.push(string.String.from_str(unsafe: read(ip).as_str()))
         di += 1
     result.set("dependents", string_vec_to_json(dependents_all))
-    result.set("edges", edges_to_json(selected_edges))
+    result.set("edges", edges_to_json(page_edges))
     var authored_json = json.make_array()
     var effective_json = json.make_array()
     var ei2: ptr_uint = 0
-    while ei2 < selected_edges.len():
-        let ep = selected_edges.get(ei2) else:
+    while ei2 < page_edges.len():
+        let ep = page_edges.get(ei2) else:
             break
         let edge = unsafe: read(ep)
         var ej = edge_to_json(edge)
@@ -970,10 +1001,12 @@ public function handle_resource_references(
         ei2 += 1
     result.set("authored_edges", authored_json)
     result.set("effective_edges", effective_json)
-    result.set_bool("truncated", truncation)
+    var is_truncated = truncation or (offset + long<-page_edges.len() < long<-fetched_edges)
+    result.set_bool("truncated", is_truncated)
     result.set_bool("complete", true)
     result.set("roots_covered", string_vec_to_json(roots))
-    result.set_int("total_edges_selected", long<-selected_edges.len())
+    result.set_int("total_edges_selected", long<-fetched_edges)
+    result.set_int("returned_edges", long<-page_edges.len())
     # release temporary arrays/lists
     var rel: ptr_uint = 0
     while rel < dependencies.len():
@@ -1004,6 +1037,8 @@ public function handle_resource_references(
         rel += 1
     dependents_all.release()
     selected_ok = true
+    page_edges_ok = true
+    release_edges(ref_of(page_edges))
     release_edges(ref_of(selected_edges))
     edges_ok = true
     release_edges(ref_of(all_edges))
@@ -1348,6 +1383,35 @@ public function handle_resource_impact(
         before_json.release()
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: scenes.release()
+    var resource_edges = vec.Vec[ResourceEdge].create()
+    defer: release_edges(ref_of(resource_edges))
+    let rce = collect_resource_edges(ref_of(project), ptr_of(resources), ref_of(resource_edges)) else as failure:
+        before_json.release()
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    let _ = rce
+    var relevant_resources = vec.Vec[string.String].create()
+    defer:
+        var reli: ptr_uint = 0
+        while reli < relevant_resources.len():
+            let rp = relevant_resources.get(reli) else:
+                break
+            unsafe: read(rp).release()
+            reli += 1
+        relevant_resources.release()
+    relevant_resources.push(string.String.from_str(resource_id.as_str()))
+    var closure_changed = true
+    while closure_changed:
+        closure_changed = false
+        var cei: ptr_uint = 0
+        while cei < resource_edges.len():
+            let cep = resource_edges.get(cei) else:
+                break
+            let cedge = unsafe: read(cep)
+            if list_contains_string(relevant_resources, cedge.destination.as_str()) and
+                not list_contains_string(relevant_resources, cedge.source.as_str()):
+                relevant_resources.push(string.String.from_str(cedge.source.as_str()))
+                closure_changed = true
+            cei += 1
     var edges = vec.Vec[ResourceEdge].create()
     defer: release_edges(ref_of(edges))
     var analysis_failures = json.make_array()
@@ -1397,7 +1461,8 @@ public function handle_resource_impact(
         let ep = edges.get(ei) else:
             break
         let edge = unsafe: read(ep)
-        if edge.reference_kind.as_str().equal("effective") and edge.root_scene.len > 0:
+        if edge.reference_kind.as_str().equal("effective") and edge.root_scene.len > 0 and
+            list_contains_string(relevant_resources, edge.destination.as_str()):
             let changed_ptr = find_field_json_entry(changed_fields, edge.destination.as_str(), field_id.as_str())
             let masked_ptr = find_field_json_entry(masked_fields, edge.destination.as_str(), field_id.as_str())
             if changed_ptr != null:
@@ -1454,7 +1519,7 @@ public function handle_resource_impact(
         let me = unsafe: read(mp)
         match me.get_string("resource"):
             Option.some as rv:
-                if not rv.value.equal(resource_id.as_str()):
+                if not rv.value.equal(resource_id.as_str()) and list_contains_string(relevant_resources, rv.value):
                     var obj = json.make_object()
                     obj.set_string("kind", "resource")
                     obj.set_string("resource", rv.value)
@@ -1471,6 +1536,26 @@ public function handle_resource_impact(
             Option.none:
                 pass
         mi += 1
+    # Structurally relevant resources that reference or inherit from the changed resource
+    # without changing an effective field remain distinct from changed/masked consumers.
+    var rsi: ptr_uint = 0
+    while rsi < resources.entries.len():
+        let rsep = resources.entries.get(rsi) else:
+            break
+        let rser = unsafe: read(rsep)
+        if not rser.id.as_str().equal(resource_id.as_str()) and
+            list_contains_string(relevant_resources, rser.id.as_str()) and
+            find_field_json_entry(changed_fields, rser.id.as_str(), field_id.as_str()) == null and
+            find_field_json_entry(masked_fields, rser.id.as_str(), field_id.as_str()) == null:
+            var obj = json.make_object()
+            obj.set_string("kind", "resource")
+            obj.set_string("resource", rser.id.as_str())
+            obj.set_string("type", rser.type_id.as_str())
+            obj.set_string("impacted_field", field_id.as_str())
+            obj.set_string("status", "depends_unchanged")
+            obj.set_string("reason", "relevant_dependency_unchanged")
+            structural_consumers.push(obj)
+        rsi += 1
     var new_target_resolved = resource_mod.resolve_resource_catalog(
         ptr_of(candidate), resource_id.as_str(), ptr_of(project.schema),
     ) else as failure:
@@ -1509,6 +1594,7 @@ public function handle_resource_impact(
     result.set_bool("analysis_complete", true)
     var roots = playable_roots_for_graph(ref_of(project), ptr_of(scenes))
     result.set("root_scopes", string_vec_to_json(roots))
+    let covered_scene_roots = roots.len()
     var ri: ptr_uint = 0
     while ri < roots.len():
         let rp = roots.get(ri) else:
@@ -1518,7 +1604,7 @@ public function handle_resource_impact(
     roots.release()
     var rc = json.make_object()
     rc.set_int("resources", long<-resources.entries.len())
-    rc.set_int("scene_roots", long<-scenes.entries.len())
+    rc.set_int("scene_roots", long<-covered_scene_roots)
     result.set("roots_covered", rc)
     before_json.release()
     after_json.release()

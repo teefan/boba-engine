@@ -87,8 +87,6 @@ function create_world(
             Result.failure as failure:
                 restored.release()
                 return Result[world_mod.World, errors.RuntimeError].failure(error = failure.error)
-        if expected_fp.len > 0:
-            restored.set_resources_fingerprint(expected_fp.as_str())
         return Result[world_mod.World, errors.RuntimeError].success(value = restored)
     let scene_field = unsafe: read(root).get("scene") else:
         return Result[world_mod.World, errors.RuntimeError].failure(
@@ -115,8 +113,6 @@ function create_world(
             doc.release()
             world.release()
             return Result[world_mod.World, errors.RuntimeError].failure(error = failure.error)
-    if expected_fp.len > 0:
-        world.set_resources_fingerprint(expected_fp.as_str())
     match world.instantiate_scene(doc):
         Result.success:
             doc.release()

@@ -1105,6 +1105,21 @@ public function resource_snapshot_to_json(
 public function resource_snapshot_fingerprint(snapshot_root: ptr[json.JsonValue]) -> string.String:
     return hash_json_resource(unsafe: read(snapshot_root))
 
+public function resource_catalog_fingerprint(
+    catalog: ptr[ResourceCatalog],
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[string.String, errors.RuntimeError]:
+    # Canonical identity shared by native Worlds, runner payloads, snapshots,
+    # restores and forks. Legacy resource-free schemas keep the empty identity.
+    if unsafe: read(registry).resources.len() == 0 and unsafe: read(catalog).entries.len() == 0:
+        return Result[string.String, errors.RuntimeError].success(value = string.String.create())
+    var snapshot = resource_snapshot_to_json(catalog, registry) else as failure:
+        return Result[string.String, errors.RuntimeError].failure(error = failure)
+    defer: snapshot.release()
+    return Result[string.String, errors.RuntimeError].success(value = resource_snapshot_fingerprint(ptr_of(snapshot)))
+
+
+
 
 public function resource_catalog_from_snapshot(
     root: ptr[json.JsonValue],

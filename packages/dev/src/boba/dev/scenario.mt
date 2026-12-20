@@ -62,6 +62,12 @@ public struct ScenarioReport:
     target_fingerprint: string.String
     passed: bool
 
+public struct ScenarioLookup:
+    status: string.String
+    rel_path: string.String
+    content_hash: string.String
+    spec: ScenarioSpec
+
 
 extending ScenarioAction:
     public editable function release() -> void:
@@ -96,6 +102,131 @@ extending ScenarioSpec:
             index += 1
         this.turns.release()
         this.expected_metrics.release()
+
+
+extending ScenarioLookup:
+    public editable function release() -> void:
+        this.status.release()
+        this.rel_path.release()
+        this.content_hash.release()
+        this.spec.release()
+
+
+function placeholder_scenario_spec() -> ScenarioSpec:
+    return ScenarioSpec(
+        id = string.String.create(),
+        scene = string.String.create(),
+        revision = string.String.create(),
+        seed = 0,
+        tick_limit = 1,
+        actions = vec.Vec[ScenarioAction].create(),
+        has_outcome = false,
+        outcome = string.String.create(),
+        turns = vec.Vec[ExpectedTurn].create(),
+        has_expected_metrics = false,
+        expected_metrics = json.make_null(),
+    )
+
+
+function scenario_lookup_make(
+    status: str,
+    rel_path: str,
+    content_hash: str,
+    spec: ScenarioSpec,
+) -> ScenarioLookup:
+    return ScenarioLookup(
+        status = string.String.from_str(status),
+        rel_path = string.String.from_str(rel_path),
+        content_hash = string.String.from_str(content_hash),
+        spec = spec,
+    )
+
+
+public function lookup_scenario(
+    project: ref[project_mod.Project],
+    scenario_id: str,
+    preferred_path: str,
+) -> Result[ScenarioLookup, errors.RuntimeError]:
+    # Resolve a scenario by stable ID without executing gameplay. Prefer the
+    # recorded path so malformed replacement files report scenario_invalid.
+    if preferred_path.len > 0:
+        var candidate_abs = string.String.create()
+        defer: candidate_abs.release()
+        candidate_abs.append(project.root.as_str())
+        if candidate_abs.len() > 0 and candidate_abs.as_str().byte_at(candidate_abs.len() - 1) != 47:
+            candidate_abs.push_byte(47)
+        candidate_abs.append(preferred_path)
+        if fs.exists(candidate_abs.as_str()):
+            var safe_res = project_mod.resolve_existing_path(project.root.as_str(), preferred_path)
+            var safe = safe_res else as failure:
+                return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                    "invalid", preferred_path, "", placeholder_scenario_spec(),
+                ))
+            defer: safe.release()
+            var raw = fs.read_text(safe.as_str()) else as failure:
+                failure.release()
+                return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                    "invalid", preferred_path, "", placeholder_scenario_spec(),
+                ))
+            defer: raw.release()
+            var raw_hash = io_util.sha256_text(raw.as_str())
+            defer: raw_hash.release()
+            var parsed = json.parse_json(raw.as_str()) else as failure:
+                failure.release()
+                return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                    "invalid", preferred_path, raw_hash.as_str(), placeholder_scenario_spec(),
+                ))
+            defer: parsed.release()
+            var spec = parse_scenario(ptr_of(parsed)) else as failure:
+                failure.release()
+                return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                    "invalid", preferred_path, raw_hash.as_str(), placeholder_scenario_spec(),
+                ))
+            if spec.id.as_str().equal(scenario_id):
+                return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                    "ok", preferred_path, raw_hash.as_str(), spec,
+                ))
+            spec.release()
+    var files = try project_mod.collect_content_files(ref_of(project), ".scenario.json")
+    defer: project_mod.release_content_files(ref_of(files))
+    var saw_invalid = false
+    var index: ptr_uint = 0
+    while index < files.len():
+        let fp = files.get(index) else:
+            break
+        let file = unsafe: read(fp)
+        if file.rel_path.as_str().equal(preferred_path):
+            index += 1
+            continue
+        var raw = fs.read_text(file.abs_path.as_str()) else as failure:
+            failure.release()
+            saw_invalid = true
+            index += 1
+            continue
+        defer: raw.release()
+        var raw_hash = io_util.sha256_text(raw.as_str())
+        defer: raw_hash.release()
+        var parsed = json.parse_json(raw.as_str()) else as failure:
+            failure.release()
+            saw_invalid = true
+            index += 1
+            continue
+        defer: parsed.release()
+        var spec = parse_scenario(ptr_of(parsed)) else as failure:
+            failure.release()
+            saw_invalid = true
+            index += 1
+            continue
+        if spec.id.as_str().equal(scenario_id):
+            return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+                "ok", file.rel_path.as_str(), raw_hash.as_str(), spec,
+            ))
+        spec.release()
+        index += 1
+    let status_text = if saw_invalid: "invalid" else: "missing"
+    return Result[ScenarioLookup, errors.RuntimeError].success(value = scenario_lookup_make(
+        status_text, "", "", placeholder_scenario_spec(),
+    ))
 
 
 extending LoadedScenario:
@@ -611,6 +742,58 @@ public function compute_target_fingerprint(
     return io_util.sha256_text(combined.as_str())
 
 
+function scenario_assertions_identity(scenario: ref[ScenarioSpec]) -> json.JsonValue:
+    var obj = json.make_object()
+    obj.set_bool("has_outcome", scenario.has_outcome)
+    obj.set_string("outcome", scenario.outcome.as_str())
+    var turns = json.make_array()
+    var ti: ptr_uint = 0
+    while ti < scenario.turns.len():
+        let tp = scenario.turns.get(ti) else:
+            break
+        let turn = unsafe: read(tp)
+        var tobj = json.make_object()
+        tobj.set_bool("has_turn", turn.has_turn)
+        tobj.set_int("turn", turn.turn)
+        tobj.set_bool("has_accepted", turn.has_accepted)
+        tobj.set_bool("accepted", turn.accepted)
+        tobj.set_bool("has_code", turn.has_code)
+        tobj.set_string("code", turn.code.as_str())
+        tobj.set_bool("has_outcome", turn.has_outcome)
+        tobj.set_string("outcome", turn.outcome.as_str())
+        tobj.set_bool("has_state", turn.has_state)
+        tobj.set("state", turn.state.clone())
+        turns.push(tobj)
+        ti += 1
+    obj.set("turns", turns)
+    obj.set_bool("has_expected_metrics", scenario.has_expected_metrics)
+    obj.set("expected_metrics", scenario.expected_metrics.clone())
+    return obj
+
+
+public function scenario_identity_json(scenario: ref[ScenarioSpec]) -> json.JsonValue:
+    var identity = json.make_object()
+    identity.set_string("scene", scenario.scene.as_str())
+    identity.set_int("seed", scenario.seed)
+    identity.set_int("tick_limit", scenario.tick_limit)
+    var actions = json.make_array()
+    var ai: ptr_uint = 0
+    while ai < scenario.actions.len():
+        let ap = scenario.actions.get(ai) else:
+            break
+        actions.push_string(unsafe: read(ap).action.as_str())
+        ai += 1
+    identity.set("actions", actions)
+    var assertion_obj = scenario_assertions_identity(scenario)
+    var assertion_rendered = json.render_json(assertion_obj)
+    defer: assertion_rendered.release()
+    var assertions_hash = io_util.sha256_text(assertion_rendered.as_str())
+    defer: assertions_hash.release()
+    identity.set_string("assertions_hash", assertions_hash.as_str())
+    assertion_obj.release()
+    return identity
+
+
 public function evaluate_scenario(
     project: ref[project_mod.Project],
     scenario: ref[ScenarioSpec],
@@ -903,6 +1086,7 @@ public function evaluate_scenario(
     report.set_string("format", "boba.report.v1")
     report.set_string("scenario", scenario.id.as_str())
     report.set_string("scene", scenario.scene.as_str())
+    report.set("scenario_identity", scenario_identity_json(ref_of(scenario)))
     report.set_string("revision", revision)
     report.set_string("draft_transaction", draft_transaction)
     report.set_int("draft_version", draft_version)

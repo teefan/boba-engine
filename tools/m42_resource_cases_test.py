@@ -734,6 +734,247 @@ def case_reference_preservation_through_detach():
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def case_finding_occurrence_paths_and_closure():
+    # 1A: three siblings with identical local ids keep distinct occurrence addresses.
+    ws, project = fresh_project("m42-occurrences-")
+    try:
+        write_content(project, "scenes/fragment.scene.json", station_scene("scene.fragment", "recipe.plank", recipe_ref="recipe.plank"))
+        write_content(project, "scenes/three.scene.json", {
+            "format": "boba.scene.v2", "id": "scene.three", "nodes": [],
+            "instances": [
+                {"id": "west", "parent": None, "scene": "scene.fragment"},
+                {"id": "east", "parent": None, "scene": "scene.fragment"},
+                {"id": "north", "parent": None, "scene": "scene.fragment"},
+            ],
+            "overrides": [],
+        })
+        cfg_path = project / "boba.project.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["playable_scenes"] = ["scene.three"]
+        cfg_path.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+        rc, refs = request(project, "resource.references", {"resource": "recipe.plank", "limit": 100})
+        require(rc == 0 and refs["ok"], f"occurrence references failed: {refs}")
+        eff_edges = [e for e in refs["result"]["edges"] if e["scene"] == "scene.three" and e["reference_kind"] == "effective"]
+        paths = [e["instance_path"] for e in eff_edges]
+        require(sorted(paths) == [["east"], ["north"], ["west"]] and len(paths) == 3, f"effective occurrence paths mismatch: {paths}")
+        require(len({json.dumps(e, sort_keys=True) for e in eff_edges}) == 3, f"duplicate occurrence edge: {eff_edges}")
+        rc, refs_repeat = request(project, "resource.references", {"resource": "recipe.plank", "limit": 100})
+        require(rc == 0 and refs_repeat["ok"], f"repeat references failed: {refs_repeat}")
+        repeat_paths = [e["instance_path"] for e in refs_repeat["result"]["edges"] if e["scene"] == "scene.three" and e["reference_kind"] == "effective"]
+        require(repeat_paths == paths, f"effective occurrence ordering unstable: {paths} vs {repeat_paths}")
+        require([json.dumps(e, sort_keys=True) for e in refs_repeat["result"]["edges"]] == [json.dumps(e, sort_keys=True) for e in refs["result"]["edges"]], "reference ordering changed across identical requests")
+        # Pagination returns stable pages without duplicates across pages.
+        total = refs["result"]["total_edges_selected"]
+        collected = []
+        page_paths = []
+        offset = 0
+        while offset < total:
+            rc, page = request(project, "resource.references", {"resource": "recipe.plank", "limit": 1, "offset": offset})
+            require(rc == 0 and page["ok"], f"occurrence page {offset} failed: {page}")
+            require(page["result"]["total_edges_selected"] == total, f"page total unstable: {page['result']}")
+            collected.extend(json.dumps(e, sort_keys=True) for e in page["result"]["edges"])
+            for e in page["result"]["edges"]:
+                if e["scene"] == "scene.three" and e["reference_kind"] == "effective":
+                    page_paths.append(e["instance_path"])
+            offset += 1
+        require(len(collected) == len(set(collected)), f"pagination duplicated edges: {collected}")
+        require(collected == [json.dumps(e, sort_keys=True) for e in refs["result"]["edges"]], "pagination order diverged from full response")
+        require(page_paths == paths, f"pagination occurrence paths mismatch: {page_paths} vs {paths}")
+        require(len(page_paths) == 3, f"pagination lost occurrence path: {page_paths}")
+        # Rebind only east, then preview base cost: west/north changed, east masked with exact address.
+        draft = draft_begin(project, "r1")
+        rc, bound = request(
+            project, "property.set",
+            {"scene": "scene.three", "path": ["east"], "node": "station", "component": "crafting", "field": "binding.recipe", "value": {"$asset": "recipe.premium"}},
+            transaction=draft, expected_revision="r1", expected_draft_version=0,
+        )
+        require(rc == 0 and bound["ok"], f"east rebind failed: {bound}")
+        rc, impact = request(project, "resource.impact", {"resource": "recipe.plank", "field": "recipe.wood_cost", "value": 4}, transaction=draft)
+        require(rc == 0 and impact["ok"], f"occurrence impact failed: {impact}")
+        changed = [c for c in impact["result"]["changed_consumers"] if c["kind"] == "scene"]
+        masked = [c for c in impact["result"]["masked_consumers"] if c["kind"] == "scene"]
+        require(len(changed) == 2, f"expected west and north changed: {changed}")
+        require(sorted(c["path"] for c in changed) == [["north"], ["west"]], f"changed paths mismatch: {changed}")
+        for c in changed:
+            require(c["scene"] == "scene.three" and c["node"] == "station" and c["component"] == "crafting" and c["field"] == "binding.recipe", f"changed address mismatch: {c}")
+        require(len(masked) == 1 and masked[0]["path"] == ["east"] and masked[0]["node"] == "station" and masked[0]["component"] == "crafting" and masked[0]["field"] == "binding.recipe", f"masked east address mismatch: {masked}")
+        print("ok   - sibling occurrence paths stay distinct through graph, pagination and masked preview")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # 1B: unrelated consumers excluded; direct, indirect and diamond closures preserved.
+    ws, project = make_generic_project("m42-closure-")
+    try:
+        descriptor = {
+            "format": "boba.descriptor.v1",
+            "compiler": {"version": "0.39.1", "commit": "test", "target": "linux-x86_64", "inspection": "fallback-descriptor"},
+            "generator": {"version": "1"},
+            "components": [
+                {"id": "test.recipe_holder", "name": "Recipe Holder", "fields": [
+                    {"id": "holder.recipe", "name": "recipe", "kind": "reference", "reference_type": "test.recipe", "editable": True}
+                ]},
+                {"id": "test.unrelated_holder", "name": "Unrelated Holder", "fields": [
+                    {"id": "holder.other", "name": "other", "kind": "reference", "reference_type": "test.recipe", "editable": True}
+                ]},
+                {"id": "test.catalog_holder", "name": "Catalog Holder", "fields": [
+                    {"id": "holder.catalog", "name": "catalog", "kind": "reference", "reference_type": "test.catalog", "editable": True}
+                ]},
+            ],
+            "resources": [
+                {"id": "test.recipe", "name": "Recipe", "fields": [
+                    {"id": "recipe.cost", "name": "cost", "kind": "integer", "min": 1, "max": 100, "default": 2, "editable": True}
+                ]},
+                {"id": "test.catalog", "name": "Catalog", "fields": [
+                    {"id": "catalog.recipe", "name": "recipe", "kind": "reference", "reference_type": "test.recipe", "editable": True}
+                ]},
+                {"id": "test.bundle", "name": "Bundle", "fields": [
+                    {"id": "bundle.left", "name": "left", "kind": "reference", "reference_type": "test.catalog", "editable": True},
+                    {"id": "bundle.right", "name": "right", "kind": "reference", "reference_type": "test.catalog", "editable": True},
+                ]},
+            ],
+            "actions": [],
+        }
+        (project / "schemas/test.descriptor.json").write_text(json.dumps(descriptor, indent=2, sort_keys=True) + "\n")
+        (project / "src/schema.mt").write_text("public struct Placeholder:\n    value: int\n")
+        write_content(project, "recipe_plank.resource.json", {"format": "boba.resource.v1", "id": "recipe.plank", "type": "test.recipe", "fields": {"recipe.cost": 2}})
+        write_content(project, "recipe_unrelated.resource.json", {"format": "boba.resource.v1", "id": "recipe.unrelated", "type": "test.recipe", "fields": {"recipe.cost": 9}})
+        write_content(project, "catalog_plank.resource.json", {"format": "boba.resource.v1", "id": "catalog.plank_entry", "type": "test.catalog", "fields": {"catalog.recipe": {"$asset": "recipe.plank"}}})
+        write_content(project, "catalog_unrelated.resource.json", {"format": "boba.resource.v1", "id": "catalog.unrelated_entry", "type": "test.catalog", "fields": {"catalog.recipe": {"$asset": "recipe.unrelated"}}})
+        write_content(project, "catalog_a.resource.json", {"format": "boba.resource.v1", "id": "catalog.a", "type": "test.catalog", "fields": {"catalog.recipe": {"$asset": "recipe.plank"}}})
+        write_content(project, "catalog_b.resource.json", {"format": "boba.resource.v1", "id": "catalog.b", "type": "test.catalog", "fields": {"catalog.recipe": {"$asset": "recipe.plank"}}})
+        write_content(project, "bundle.resource.json", {"format": "boba.resource.v1", "id": "bundle.diamond", "type": "test.bundle", "fields": {"bundle.left": {"$asset": "catalog.a"}, "bundle.right": {"$asset": "catalog.b"}}})
+        def scene_doc(sid, comps):
+            return {"format": "boba.scene.v1", "id": sid, "nodes": [{"id": "s1", "name": "S1", "enabled": True, "parent": None, "components": comps}]}
+        write_content(project, "scenes/relevant.scene.json", scene_doc("scene.relevant", [{"id": "c_recipe", "type": "test.recipe_holder", "fields": {"holder.recipe": {"$asset": "recipe.plank"}}}]))
+        write_content(project, "scenes/unrelated.scene.json", scene_doc("scene.unrelated", [{"id": "c_recipe", "type": "test.recipe_holder", "fields": {"holder.recipe": {"$asset": "recipe.unrelated"}}}]))
+        write_content(project, "scenes/indirect.scene.json", scene_doc("scene.indirect", [{"id": "c_catalog", "type": "test.catalog_holder", "fields": {"holder.catalog": {"$asset": "catalog.plank_entry"}}}]))
+        write_content(project, "scenes/unrelated_indirect.scene.json", scene_doc("scene.unrelated_indirect", [{"id": "c_catalog", "type": "test.catalog_holder", "fields": {"holder.catalog": {"$asset": "catalog.unrelated_entry"}}}]))
+        write_content(project, "scenes/mixed.scene.json", scene_doc("scene.mixed", [
+            {"id": "c_rel", "type": "test.recipe_holder", "fields": {"holder.recipe": {"$asset": "recipe.plank"}}},
+            {"id": "c_unrel", "type": "test.unrelated_holder", "fields": {"holder.other": {"$asset": "recipe.unrelated"}}},
+        ]))
+        cfg_path = project / "boba.project.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["playable_scenes"] = ["scene.relevant", "scene.unrelated", "scene.indirect", "scene.unrelated_indirect", "scene.mixed"]
+        cfg_path.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+        rc, impact = request(project, "resource.impact", {"resource": "recipe.plank", "field": "recipe.cost", "value": 4})
+        require(rc == 0 and impact["ok"], f"closure impact failed: {impact}")
+        imp = impact["result"]
+        changed_scene_entries = [c for c in imp["changed_consumers"] if c["kind"] == "scene"]
+        changed_scenes = {c["scene"] for c in changed_scene_entries}
+        require(changed_scenes == {"scene.relevant", "scene.mixed"}, f"changed scene closure mismatch: {changed_scenes}")
+        require(all(c["component"] != "c_unrel" for c in changed_scene_entries), f"unrelated mixed component included: {changed_scene_entries}")
+        require(imp["masked_consumers"] == [], f"unexpected masked consumers: {imp['masked_consumers']}")
+        structural_scenes = {c["scene"] for c in imp["structural_consumers"] if c["kind"] == "scene"}
+        require(structural_scenes == {"scene.indirect"}, f"indirect structural scene mismatch: {imp['structural_consumers']}")
+        structural_resources = {c["resource"] for c in imp["structural_consumers"] if c["kind"] == "resource"}
+        require({"catalog.plank_entry", "catalog.a", "catalog.b", "bundle.diamond"}.issubset(structural_resources), f"resource closure mismatch: {structural_resources}")
+        require("recipe.unrelated" not in structural_resources and "catalog.unrelated_entry" not in structural_resources, f"unrelated resource included: {structural_resources}")
+        require(imp.get("roots_covered", {}).get("scene_roots") == 5 and imp.get("roots_covered", {}).get("resources") == 7, f"roots_covered mismatch: {imp.get('roots_covered')}")
+        rc, refs = request(project, "resource.references", {"resource": "recipe.plank"})
+        require(rc == 0 and refs["ok"], f"closure refs failed: {refs}")
+        dep_res = set(refs["result"]["dependent_resources"])
+        require({"catalog.plank_entry", "catalog.a", "catalog.b", "bundle.diamond"}.issubset(dep_res), f"dependent closure mismatch: {dep_res}")
+        require("recipe.unrelated" not in dep_res and "catalog.unrelated_entry" not in dep_res, f"unrelated dependent included: {dep_res}")
+        rc, refs_top = request(project, "resource.references", {"resource": "bundle.diamond", "direction": "dependencies"})
+        require(rc == 0 and refs_top["ok"] and {"catalog.a", "catalog.b", "recipe.plank"}.issubset(set(refs_top["result"]["dependencies"])), f"diamond dependencies mismatch: {refs_top}")
+        print("ok   - impact closure separates relevant, masked, structural and unrelated consumers")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def case_finding_scenario_report_staleness():
+    ws, project = fresh_project("m42-report-stale-")
+    try:
+        scenario_path = project / "content/scenarios/m43_report.scenario.json"
+        scenario = {
+            "format": "boba.scenario.v1", "id": "scenario.report_stale", "scene": "scene.workshop_a",
+            "seed": 5, "tick_limit": 10,
+            "actions": [{"action": "StartCraft"}, {"action": "AdvanceTick"}, {"action": "AdvanceTick"}],
+            "assertions": {"turns": [{"accepted": True}, {"accepted": True}, {"accepted": True}]},
+        }
+        scenario_path.write_text(json.dumps(scenario, indent=2, sort_keys=True) + "\n")
+        original_bytes = scenario_path.read_bytes()
+        rc, run = request(project, "scenario.run", {"scenario": "scenario.report_stale"})
+        require(rc == 0 and run["ok"], f"report baseline run failed: {run}")
+        report_id = run["result"]["id"]
+        report_file = project / f".boba/reports/{report_id}.json"
+        report_bytes = report_file.read_bytes()
+        # Hide runner to prove freshness checks never execute gameplay.
+        runner = project / "build/workshop-runner"
+        hidden = project / "build/workshop-runner.hidden"
+        runner.rename(hidden)
+        runner_hidden = True
+        try:
+            rc, fresh = request(project, "report.get", {"report": report_id})
+            require(rc == 0 and fresh["ok"] and fresh["result"]["stale"] is False and fresh["result"]["stale_reasons"] == [], f"fresh report stale: {fresh}")
+            require(report_file.read_bytes() == report_bytes, "report.get rewrote original report")
+            def set_scenario(mutator):
+                obj = json.loads(original_bytes.decode())
+                mutator(obj)
+                scenario_path.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+            def expect_reason(reason):
+                rc2, got = request(project, "report.get", {"report": report_id})
+                require(rc2 == 0 and got["ok"] and got["result"]["stale"] is True, f"{reason}: report not stale: {got}")
+                require(reason in got["result"]["stale_reasons"], f"{reason} missing from stale reasons: {got['result']['stale_reasons']}")
+                require(report_file.read_bytes() == report_bytes, f"{reason}: report bytes changed")
+            set_scenario(lambda o: o.__setitem__("seed", 6))
+            expect_reason("scenario_seed_changed")
+            scenario_path.write_bytes(original_bytes)
+            set_scenario(lambda o: o["actions"].append({"action": "AdvanceTick"}))
+            expect_reason("scenario_actions_changed")
+            scenario_path.write_bytes(original_bytes)
+            set_scenario(lambda o: o["assertions"]["turns"][0].__setitem__("accepted", False))
+            expect_reason("scenario_assertions_changed")
+            scenario_path.write_bytes(original_bytes)
+            set_scenario(lambda o: o.__setitem__("scene", "scene.workshop_b"))
+            expect_reason("scenario_target_changed")
+            scenario_path.write_bytes(original_bytes)
+            set_scenario(lambda o: o.__setitem__("tick_limit", 11))
+            expect_reason("scenario_tick_limit_changed")
+            scenario_path.write_bytes(original_bytes)
+            # Unchanged control returns fresh again.
+            rc, fresh2 = request(project, "report.get", {"report": report_id})
+            require(rc == 0 and fresh2["ok"] and fresh2["result"]["stale"] is False, f"restored control not fresh: {fresh2}")
+            # Missing and invalid scenarios.
+            scenario_path.unlink()
+            expect_reason("scenario_missing")
+            scenario_path.write_text("{not valid json")
+            expect_reason("scenario_invalid")
+            scenario_path.write_bytes(original_bytes)
+            hidden.rename(runner)
+            runner_hidden = False
+            # Committed report goes stale when scene or resource content changes.
+            draft = draft_begin(project, "r1")
+            rc, setr = rset(project, draft, "r1", 0, "recipe.plank", "recipe.wood_cost", 4)
+            require(rc == 0 and setr["ok"], "stale resource edit failed")
+            # Draft report baseline.
+            rc, draft_run = request(project, "scenario.run", {"scenario": "scenario.report_stale"}, transaction=draft)
+            require(rc == 0 and draft_run["ok"], f"draft scenario run failed: {draft_run}")
+            draft_report_id = draft_run["result"]["id"]
+            rc, draft_fresh = request(project, "report.get", {"report": draft_report_id})
+            require(rc == 0 and draft_fresh["ok"] and draft_fresh["result"]["stale"] is False, f"fresh draft report stale: {draft_fresh}")
+            rc, set2 = rset(project, draft, "r1", 1, "recipe.plank", "recipe.wood_cost", 5)
+            require(rc == 0 and set2["ok"], "second draft edit failed")
+            rc, draft_stale = request(project, "report.get", {"report": draft_report_id})
+            require(rc == 0 and draft_stale["ok"] and draft_stale["result"]["stale"] is True and "draft_version_changed" in draft_stale["result"]["stale_reasons"], f"draft version staleness mismatch: {draft_stale}")
+            # Commit makes committed report resource-stale and draft report missing-draft stale.
+            rc, commit = request(project, "draft.commit", transaction=draft, expected_revision="r1", expected_draft_version=2)
+            require(rc == 0 and commit["ok"] and commit["revision"] == "r2", f"staleness commit failed: {commit}")
+            rc, committed_stale = request(project, "report.get", {"report": report_id})
+            require(rc == 0 and committed_stale["ok"] and committed_stale["result"]["stale"] is True and "resource_changed" in committed_stale["result"]["stale_reasons"], f"committed resource staleness mismatch: {committed_stale}")
+            rc, draft_missing = request(project, "report.get", {"report": draft_report_id})
+            require(rc == 0 and draft_missing["ok"] and draft_missing["result"]["stale"] is True and "draft_missing" in draft_missing["result"]["stale_reasons"], f"draft missing staleness mismatch: {draft_missing}")
+            rc, listing = request(project, "report.list")
+            require(rc == 0 and listing["ok"] and all(isinstance(item.get("stale_reasons"), list) for item in listing["result"]["reports"]), f"report.list reasons missing: {listing}")
+        finally:
+            if runner_hidden:
+                hidden.rename(runner)
+        print("ok   - scenario report staleness resolves current scenario and explains reasons without gameplay")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_discovery_graph_preview_and_runner_disabled()
@@ -742,6 +983,8 @@ def main():
     case_conflicts_external_edits_and_crash_recovery()
     case_runner_failures_and_stale_snapshots()
     case_reference_preservation_through_detach()
+    case_finding_occurrence_paths_and_closure()
+    case_finding_scenario_report_staleness()
     print("m42 resource cases OK")
     return 0
 

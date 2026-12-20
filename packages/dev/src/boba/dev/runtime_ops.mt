@@ -439,6 +439,7 @@ public function handle_scenario_run(
     report_id.append("report-")
     fmt_mod.append_ulong(ref_of(report_id), st.next_report)
     evaluated.report.set_string("id", report_id.as_str())
+    evaluated.report.set_string("scenario_path", loaded_scenario.rel_path.as_str())
     var report_path = state_mod.report_path(project.root.as_str(), report_id.as_str())
     defer: report_path.release()
     var rendered = json.render_json_pretty(evaluated.report)
@@ -455,28 +456,189 @@ public function handle_scenario_run(
     ))
 
 
-function report_is_stale(project: ref[project_mod.Project], report: ptr[json.JsonValue]) -> bool:
+function push_reason(reasons: ref[json.JsonValue], reason: str) -> void:
+    var index: ptr_uint = 0
+    while index < reasons.array_len():
+        let item = reasons.array_get(index) else:
+            break
+        match unsafe: read(item).as_string():
+            Option.some as existing:
+                if existing.value.equal(reason):
+                    return
+            Option.none:
+                pass
+        index += 1
+    reasons.push_string(reason)
+
+
+function json_value_text_equal(left: json.JsonValue, right: json.JsonValue) -> bool:
+    var ltext = json.render_json(left)
+    defer: ltext.release()
+    var rtext = json.render_json(right)
+    defer: rtext.release()
+    return ltext.as_str().equal(rtext.as_str())
+
+
+function compare_scenario_identity(
+    report: ptr[json.JsonValue],
+    current_identity: json.JsonValue,
+    reasons: ref[json.JsonValue],
+) -> void:
+    let identity_field = unsafe: read(report).get("scenario_identity")
+    if identity_field != null and unsafe: read(identity_field).is_object():
+        let stored = unsafe: read(identity_field)
+        match stored.get_int("seed"):
+            Option.some as sv:
+                match current_identity.get_int("seed"):
+                    Option.some as cv:
+                        if sv.value != cv.value:
+                            push_reason(ref_of(reasons), "scenario_seed_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+        match stored.get_int("tick_limit"):
+            Option.some as sv:
+                match current_identity.get_int("tick_limit"):
+                    Option.some as cv:
+                        if sv.value != cv.value:
+                            push_reason(ref_of(reasons), "scenario_tick_limit_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+        match stored.get_string("assertions_hash"):
+            Option.some as sh:
+                match current_identity.get_string("assertions_hash"):
+                    Option.some as ch:
+                        if not sh.value.equal(ch.value):
+                            push_reason(ref_of(reasons), "scenario_assertions_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+        match stored.get_string("scene"):
+            Option.some as ss:
+                match current_identity.get_string("scene"):
+                    Option.some as cs:
+                        if not ss.value.equal(cs.value):
+                            push_reason(ref_of(reasons), "scenario_target_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+        let sa = stored.get("actions")
+        let ca = current_identity.get("actions")
+        if sa != null and ca != null:
+            if not json_value_text_equal(unsafe: read(sa), unsafe: read(ca)):
+                push_reason(ref_of(reasons), "scenario_actions_changed")
+        return
+    # Older reports lack scenario_identity; compare replay metadata when present.
+    let replay_opt = unsafe: read(report).get_object("replay")
+    match replay_opt:
+        Option.some as replay_payload:
+            let replay = replay_payload.value
+            match replay.get_int("seed"):
+                Option.some as rs:
+                    match current_identity.get_int("seed"):
+                        Option.some as cs:
+                            if rs.value != cs.value:
+                                push_reason(ref_of(reasons), "scenario_seed_changed")
+                        Option.none:
+                            pass
+                Option.none:
+                    pass
+            match replay.get_int("tick_limit"):
+                Option.some as rt:
+                    match current_identity.get_int("tick_limit"):
+                        Option.some as ct:
+                            if rt.value != ct.value:
+                                push_reason(ref_of(reasons), "scenario_tick_limit_changed")
+                        Option.none:
+                            pass
+                Option.none:
+                    pass
+            let ra = replay.get("actions")
+            let ca = current_identity.get("actions")
+            if ra != null and ca != null:
+                if not json_value_text_equal(unsafe: read(ra), unsafe: read(ca)):
+                    push_reason(ref_of(reasons), "scenario_actions_changed")
+        Option.none:
+            pass
+
+
+function check_scenario_staleness(
+    project: ref[project_mod.Project],
+    report: ptr[json.JsonValue],
+    scenario_id_text: str,
+    scenario_path: str,
+    scenario_hash: str,
+    reasons: ref[json.JsonValue],
+) -> void:
+    var lookup = scenario_mod.lookup_scenario(project, scenario_id_text, scenario_path) else as failure:
+        failure.release()
+        push_reason(ref_of(reasons), "scenario_unreadable")
+        return
+    if lookup.status.as_str().equal("missing"):
+        push_reason(ref_of(reasons), "scenario_missing")
+    else if lookup.status.as_str().equal("invalid"):
+        push_reason(ref_of(reasons), "scenario_invalid")
+    else:
+        if scenario_hash.len == 0 or not lookup.content_hash.as_str().equal(scenario_hash):
+            push_reason(ref_of(reasons), "scenario_changed")
+        var current_identity = scenario_mod.scenario_identity_json(ref_of(lookup.spec))
+        defer: current_identity.release()
+        compare_scenario_identity(report, current_identity, ref_of(reasons))
+        match unsafe: read(report).get_string("scene"):
+            Option.some as rscene:
+                match current_identity.get_string("scene"):
+                    Option.some as cscene:
+                        if not rscene.value.equal(cscene.value):
+                            push_reason(ref_of(reasons), "scenario_target_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+    lookup.release()
+
+
+function compute_report_staleness(
+    project: ref[project_mod.Project],
+    report: ptr[json.JsonValue],
+) -> json.JsonValue:
+    var reasons = json.make_array()
     match unsafe: read(report).get_string("schema_fingerprint"):
         Option.some as value:
             if not value.value.equal(project.schema_fingerprint.as_str()):
-                return true
+                push_reason(ref_of(reasons), "schema_fingerprint_changed")
         Option.none:
-            return true
+            push_reason(ref_of(reasons), "schema_fingerprint_missing")
     match unsafe: read(report).get_string("runner_fingerprint"):
         Option.some as value:
             if not value.value.equal(project.runner_fingerprint.as_str()):
-                return true
+                push_reason(ref_of(reasons), "runner_fingerprint_changed")
         Option.none:
-            return true
-    let scenario_hash = unsafe: read(report).get_string("scenario_hash") else:
-        return true
-    let target_fp = unsafe: read(report).get_string("target_fingerprint") else:
-        return true
-    let scene = unsafe: read(report).get_string("scene") else:
-        return true
+            push_reason(ref_of(reasons), "runner_fingerprint_missing")
+    var scenario_hash = ""
+    match unsafe: read(report).get_string("scenario_hash"):
+        Option.some as value:
+            scenario_hash = value.value
+        Option.none:
+            push_reason(ref_of(reasons), "scenario_hash_missing")
+    var target_fp = ""
+    match unsafe: read(report).get_string("target_fingerprint"):
+        Option.some as value:
+            target_fp = value.value
+        Option.none:
+            push_reason(ref_of(reasons), "target_fingerprint_missing")
+    var scene_id = ""
+    match unsafe: read(report).get_string("scene"):
+        Option.some as value:
+            scene_id = value.value
+        Option.none:
+            push_reason(ref_of(reasons), "scene_missing")
     var draft_transaction = ""
-    let draft_tx_result = unsafe: read(report).get_string("draft_transaction")
-    match draft_tx_result:
+    match unsafe: read(report).get_string("draft_transaction"):
         Option.some as value:
             draft_transaction = value.value
         Option.none:
@@ -487,74 +649,148 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
             report_resource_fp = rfp.value
         Option.none:
             pass
+    # Resolve the current scenario by stable ID and compare content identity.
+    var report_scenario_id = ""
+    match unsafe: read(report).get_string("scenario"):
+        Option.some as parsed:
+            report_scenario_id = parsed.value
+        Option.none:
+            push_reason(ref_of(reasons), "scenario_missing")
+    var scenario_path = ""
+    match unsafe: read(report).get_string("scenario_path"):
+        Option.some as sp:
+            scenario_path = sp.value
+        Option.none:
+            pass
+    if report_scenario_id.len > 0:
+        check_scenario_staleness(
+            ref_of(project), report, report_scenario_id, scenario_path,
+            scenario_hash, ref_of(reasons),
+        )
     if draft_transaction.len == 0:
         var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
             failure.release()
-            return true
+            push_reason(ref_of(reasons), "scene_unreadable")
+            return reasons
         defer: project_mod.release_loaded_scenes(ref_of(scenes))
-        let index = project_mod.find_loaded_scene(scenes, scene) else:
-            return true
+        let index_opt = project_mod.find_loaded_scene(scenes, scene_id)
+        let index = index_opt else:
+            push_reason(ref_of(reasons), "scene_missing")
+            return reasons
         let loaded_ptr = scenes.get(index) else:
-            return true
+            push_reason(ref_of(reasons), "scene_missing")
+            return reasons
         let loaded = unsafe: read(loaded_ptr)
         var hash_value = target_mod.scene_canonical_hash(loaded.document)
         defer: hash_value.release()
-        var current_resource_fp = string.String.create()
-        defer: current_resource_fp.release()
         if report_resource_fp.len > 0:
             var res_snapshot = resource_model.build_resource_snapshot(ref_of(project), false, "") else as failure:
                 failure.release()
-                return true
+                push_reason(ref_of(reasons), "resource_unreadable")
+                return reasons
             defer: res_snapshot.release()
             var fp = resource_mod.resource_snapshot_fingerprint(ptr_of(res_snapshot))
             defer: fp.release()
-            current_resource_fp.append(fp.as_str())
-        var computed = scenario_mod.compute_target_fingerprint(
-            ref_of(project), hash_value.as_str(), "", 0, scenario_hash, current_resource_fp.as_str(),
-        )
-        defer: computed.release()
-        return not computed.as_str().equal(target_fp)
-    let report_draft_version = unsafe: read(report).get_int("draft_version") else:
-        return true
+            if not fp.as_str().equal(report_resource_fp):
+                push_reason(ref_of(reasons), "resource_changed")
+            var computed = scenario_mod.compute_target_fingerprint(
+                ref_of(project), hash_value.as_str(), "", 0, scenario_hash, fp.as_str(),
+            )
+            defer: computed.release()
+            if target_fp.len > 0 and not computed.as_str().equal(target_fp):
+                push_reason(ref_of(reasons), "target_changed")
+        else:
+            var computed = scenario_mod.compute_target_fingerprint(
+                ref_of(project), hash_value.as_str(), "", 0, scenario_hash, "",
+            )
+            defer: computed.release()
+            if target_fp.len > 0 and not computed.as_str().equal(target_fp):
+                push_reason(ref_of(reasons), "target_changed")
+        # Specific scene change reason when replay recorded the old scene hash.
+        let replay_opt = unsafe: read(report).get_object("replay")
+        match replay_opt:
+            Option.some as replay_payload:
+                match replay_payload.value.get_string("scene_hash"):
+                    Option.some as old_scene_hash:
+                        if not old_scene_hash.value.equal(hash_value.as_str()):
+                            push_reason(ref_of(reasons), "scene_changed")
+                    Option.none:
+                        pass
+            Option.none:
+                pass
+        return reasons
+    var report_draft_version: long = 0
+    match unsafe: read(report).get_int("draft_version"):
+        Option.some as dv:
+            report_draft_version = dv.value
+        Option.none:
+            push_reason(ref_of(reasons), "draft_version_missing")
     var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
         failure.release()
-        return true
+        push_reason(ref_of(reasons), "draft_unreadable")
+        return reasons
     defer: drafts.release()
     let draft_index = drafts.find_draft(draft_transaction) else:
-        return true
+        push_reason(ref_of(reasons), "draft_missing")
+        return reasons
     let draft_ptr = drafts.drafts.get(draft_index) else:
-        return true
+        push_reason(ref_of(reasons), "draft_missing")
+        return reasons
     let draft = unsafe: read(draft_ptr)
     if draft.version != report_draft_version:
-        return true
+        push_reason(ref_of(reasons), "draft_version_changed")
     var catalog = target_mod.build_draft_catalog(ref_of(project), draft) else as failure:
         failure.release()
-        return true
+        push_reason(ref_of(reasons), "draft_scene_unreadable")
+        return reasons
     defer: catalog.release()
-    var resolved_scene = composition.resolve_scene_catalog(ptr_of(catalog), scene, ptr_of(project.schema)) else as failure:
+    var resolved_scene = composition.resolve_scene_catalog(ptr_of(catalog), scene_id, ptr_of(project.schema)) else as failure:
         failure.release()
-        return true
+        push_reason(ref_of(reasons), "draft_scene_unresolvable")
+        return reasons
     defer: resolved_scene.release()
     var hash_value = target_mod.scene_canonical_hash(resolved_scene.scene)
     defer: hash_value.release()
-    var current_resource_fp = string.String.create()
-    defer: current_resource_fp.release()
+    var resource_fp_text = string.String.create()
+    defer: resource_fp_text.release()
     if report_resource_fp.len > 0:
         var res_snapshot = resource_model.build_resource_snapshot(
             ref_of(project), true, draft_transaction,
         ) else as failure:
             failure.release()
-            return true
+            push_reason(ref_of(reasons), "resource_unreadable")
+            return reasons
         defer: res_snapshot.release()
         var fp = resource_mod.resource_snapshot_fingerprint(ptr_of(res_snapshot))
         defer: fp.release()
-        current_resource_fp.append(fp.as_str())
+        resource_fp_text.append(fp.as_str())
+        if not fp.as_str().equal(report_resource_fp):
+            push_reason(ref_of(reasons), "resource_changed")
     var computed = scenario_mod.compute_target_fingerprint(
-        ref_of(project), hash_value.as_str(), draft_transaction, report_draft_version, scenario_hash,
-        current_resource_fp.as_str(),
+        ref_of(project), hash_value.as_str(), draft_transaction, report_draft_version,
+        scenario_hash, resource_fp_text.as_str(),
     )
     defer: computed.release()
-    return not computed.as_str().equal(target_fp)
+    if target_fp.len > 0 and not computed.as_str().equal(target_fp):
+        push_reason(ref_of(reasons), "target_changed")
+    let replay_opt = unsafe: read(report).get_object("replay")
+    match replay_opt:
+        Option.some as replay_payload:
+            match replay_payload.value.get_string("scene_hash"):
+                Option.some as old_scene_hash:
+                    if not old_scene_hash.value.equal(hash_value.as_str()):
+                        push_reason(ref_of(reasons), "scene_changed")
+                Option.none:
+                    pass
+        Option.none:
+            pass
+    return reasons
+
+
+function report_is_stale(project: ref[project_mod.Project], report: ptr[json.JsonValue]) -> bool:
+    var reasons = compute_report_staleness(ref_of(project), report)
+    defer: reasons.release()
+    return reasons.array_len() > 0
 
 
 public function handle_report_get(
@@ -591,10 +827,17 @@ public function handle_report_get(
             message = failure.message,
         ))
     defer: report.release()
-    var stale = report_is_stale(ref_of(project), ptr_of(report))
+    var stale_reasons = compute_report_staleness(ref_of(project), ptr_of(report))
+    defer: stale_reasons.release()
+    var stale = stale_reasons.array_len() > 0
     var result = json.make_object()
     result.set("report", report.clone())
     result.set_bool("stale", stale)
+    result.set("stale_reasons", stale_reasons.clone())
+    var staleness_obj = json.make_object()
+    staleness_obj.set_bool("stale", stale)
+    staleness_obj.set("reasons", stale_reasons.clone())
+    result.set("staleness", staleness_obj)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), st.revision.as_str(), false, 0, result,
     ))
@@ -656,7 +899,10 @@ public function handle_report_list(
                                                         item.set_string("revision", rv.value)
                                                     Option.none:
                                                         item.set_string("revision", "")
-                                                item.set_bool("stale", report_is_stale(ref_of(project), ptr_of(report)))
+                                                var list_reasons = compute_report_staleness(ref_of(project), ptr_of(report))
+                                                defer: list_reasons.release()
+                                                item.set_bool("stale", list_reasons.array_len() > 0)
+                                                item.set("stale_reasons", list_reasons.clone())
                                                 reports.push(item)
                                             Result.failure as failure:
                                                 failure.error.release()

@@ -371,3 +371,141 @@ function test_resource_snapshots_and_world_pinning() -> void:
             expect(false, failure.error.message.as_str())
             failure.error.release()
     expect_eq(w1.node_ids.len(), 1)
+
+
+function attach_resource_text(cat: ref[resource.ResourceCatalog], text_value: str, registry: ptr[schema.SchemaRegistry]) -> void:
+    var root = json.parse_json(text_value) else as error:
+        expect(false, "attach resource json parse failed")
+        return
+    defer: root.release()
+    var doc = resource.parse_resource_document_authored(ptr_of(root), registry) else as failure:
+        expect(false, failure.message.as_str())
+        failure.release()
+        return
+    defer: doc.release()
+    match resource.resource_catalog_add(ref_of(cat), doc, registry, "test.json"):
+        Result.success:
+            pass
+        Result.failure as failure:
+            expect(false, failure.error.message.as_str())
+            failure.error.release()
+
+
+@[test]
+function test_world_attach_identity_validation_and_fork() -> void:
+    var registry = descriptor_with_catalog()
+    defer: registry.release()
+    var cat_a = resource.ResourceCatalog.create()
+    defer: cat_a.release()
+    attach_resource_text(ref_of(cat_a), "{\"format\":\"boba.resource.v1\",\"id\":\"recipe.plank\",\"type\":\"demo.recipe\",\"fields\":{\"recipe.cost\":2,\"recipe.duration\":2}}", ptr_of(registry))
+    var cat_b = resource.ResourceCatalog.create()
+    defer: cat_b.release()
+    attach_resource_text(ref_of(cat_b), "{\"format\":\"boba.resource.v1\",\"id\":\"recipe.plank\",\"type\":\"demo.recipe\",\"fields\":{\"recipe.cost\":5,\"recipe.duration\":3}}", ptr_of(registry))
+    var cat_missing = resource.ResourceCatalog.create()
+    defer: cat_missing.release()
+    attach_resource_text(ref_of(cat_missing), "{\"format\":\"boba.resource.v1\",\"id\":\"recipe.other\",\"type\":\"demo.recipe\",\"fields\":{\"recipe.cost\":1,\"recipe.duration\":1}}", ptr_of(registry))
+    var expected_b = resource.resource_catalog_fingerprint(ptr_of(cat_b), ptr_of(registry)) else as failure:
+        expect(false, "catalog fingerprint failed")
+        failure.release()
+        return
+    defer: expected_b.release()
+    var w = world.World.create(ptr_of(registry))
+    defer: w.release()
+    var scene_root = json.parse_json(SCENE_OK) else as error:
+        expect(false, "scene json failed")
+        return
+    defer: scene_root.release()
+    var scene_doc = scene.parse_scene_document(ptr_of(scene_root), ptr_of(registry)) else as failure:
+        expect(false, failure.message.as_str())
+        failure.release()
+        return
+    defer: scene_doc.release()
+    match w.attach_resource_catalog(ptr_of(cat_a)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            expect(false, failure.error.message.as_str())
+            failure.error.release()
+            return
+    match w.instantiate_scene(scene_doc):
+        Result.success:
+            pass
+        Result.failure as failure:
+            expect(false, failure.error.message.as_str())
+            failure.error.release()
+            return
+    w.set_tick(7)
+    var second = world.World.create(ptr_of(registry))
+    defer: second.release()
+    match second.attach_resource_catalog(ptr_of(cat_a)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            expect(false, failure.error.message.as_str())
+            failure.error.release()
+    # A -> B replaces catalog and canonical identity atomically.
+    match w.attach_resource_catalog(ptr_of(cat_b)):
+        Result.success:
+            pass
+        Result.failure as failure:
+            expect(false, failure.error.message.as_str())
+            failure.error.release()
+            return
+    var snap_b = w.snapshot()
+    expect_eq(snap_b.resources_fingerprint.as_str(), expected_b.as_str())
+    snap_b.release()
+    var val = w.get_resource_field_value("recipe.plank", "demo.recipe", "recipe.cost") else as failure:
+        expect(false, failure.message.as_str())
+        failure.release()
+        return
+    defer: val.release()
+    expect_eq(val.int_value, 5)
+    # Fork preserves catalog and canonical identity.
+    var forked = w.fork() else as failure:
+        expect(false, "fork failed")
+        failure.release()
+        return
+    defer: forked.release()
+    var fsnap = forked.snapshot()
+    expect_eq(fsnap.resources_fingerprint.as_str(), expected_b.as_str())
+    fsnap.release()
+    var fval = forked.get_resource_field_value("recipe.plank", "demo.recipe", "recipe.cost") else as failure:
+        expect(false, "fork resource read failed")
+        failure.release()
+        return
+    defer: fval.release()
+    expect_eq(fval.int_value, 5)
+    # Valid catalog missing a live referenced asset rejects before swapping.
+    var snap_before = w.snapshot()
+    var before_json = world.snapshot_to_json(snap_before)
+    var before_text = json.render_json(before_json)
+    defer: before_text.release()
+    before_json.release()
+    snap_before.release()
+    match w.attach_resource_catalog(ptr_of(cat_missing)):
+        Result.success:
+            expect(false, "catalog missing live asset attached")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_RESOURCE_MISSING_REFERENCE")
+            failure.error.release()
+    var snap_after = w.snapshot()
+    var after_json = world.snapshot_to_json(snap_after)
+    var after_text = json.render_json(after_json)
+    defer: after_text.release()
+    after_json.release()
+    snap_after.release()
+    expect_eq(after_text.as_str(), before_text.as_str())
+    expect_eq(w.tick, 7)
+    var val_after = w.get_resource_field_value("recipe.plank", "demo.recipe", "recipe.cost") else as failure:
+        expect(false, "old catalog lost after failed attach")
+        failure.release()
+        return
+    defer: val_after.release()
+    expect_eq(val_after.int_value, 5)
+    # Independent second World keeps generation A.
+    var second_val = second.get_resource_field_value("recipe.plank", "demo.recipe", "recipe.cost") else as failure:
+        expect(false, "second world read failed")
+        failure.release()
+        return
+    defer: second_val.release()
+    expect_eq(second_val.int_value, 2)
