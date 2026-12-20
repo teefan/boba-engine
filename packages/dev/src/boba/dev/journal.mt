@@ -530,6 +530,8 @@ public function validate_destination_path(
     var safe = project_mod.sanitize_relative_path(rel_path) else as failure:
         return Result[bool, errors.RuntimeError].failure(error = failure)
     defer: safe.release()
+    if not safe.as_str().equal(rel_path):
+        return doc_util.fail[bool]("BOBA_PATH", "destination path must be canonical project-relative")
     let required_suffix = if doc_kind.equal("scene"): ".scene.json" else: ".resource.json"
     if not safe.as_str().ends_with(required_suffix):
         return doc_util.fail[bool]("BOBA_DOCUMENT_FIELD", "destination suffix does not match document kind")
@@ -1057,6 +1059,608 @@ public function stage_and_publish(
     return Result[bool, errors.RuntimeError].success(value = true)
 
 
+function preflight_json_equal(left: json.JsonValue, right: json.JsonValue) -> bool:
+    var left_text = json.render_json(left)
+    defer: left_text.release()
+    var right_text = json.render_json(right)
+    defer: right_text.release()
+    return left_text.as_str().equal(right_text.as_str())
+
+
+function preflight_legacy_txn_matches(txn_id: str, revision: str) -> bool:
+    let prefix = "legacy:"
+    let prefix_len: ptr_uint = 7z
+    if txn_id.len != prefix_len + revision.len:
+        return false
+    var index: ptr_uint = 0
+    while index < prefix_len:
+        if txn_id.byte_at(index) != prefix.byte_at(index):
+            return false
+        index += 1
+    index = 0
+    while index < revision.len:
+        if txn_id.byte_at(prefix_len + index) != revision.byte_at(index):
+            return false
+        index += 1
+    return true
+
+
+function preflight_conflict_bool(message: str) -> Result[bool, errors.RuntimeError]:
+    return doc_util.fail[bool]("BOBA_RECOVERY_CONFLICT", message)
+
+
+function preflight_change_valid(
+    project: ref[project_mod.Project],
+    change: changeset.ChangeEntry,
+) -> Result[bool, errors.RuntimeError]:
+    if not change.doc_kind.as_str().equal("scene") and not change.doc_kind.as_str().equal("resource"):
+        return preflight_conflict_bool("history change has unsupported document kind")
+    let path_ok = validate_destination_path(project, change.path.as_str(), change.doc_kind.as_str()) else as failure:
+        failure.release()
+        return preflight_conflict_bool("journal destination path is invalid")
+    let _ = path_ok
+    if change.stable_id.len == 0:
+        return preflight_conflict_bool("journal change is missing a stable document id")
+    if not change.exists_before and not change.exists_after:
+        return preflight_conflict_bool("journal change has no before or after existence")
+    if change.exists_before:
+        if change.before_hash.len == 0:
+            return preflight_conflict_bool("journal entry missing before hash")
+        var before_hash = io_util.sha256_text(change.before_text.as_str())
+        let before_ok = before_hash.as_str().equal(change.before_hash.as_str())
+        before_hash.release()
+        if not before_ok:
+            return preflight_conflict_bool("journal before hash does not match recorded bytes")
+    else:
+        if change.before_hash.len != 0 or change.before_text.len != 0:
+            return preflight_conflict_bool("new journal document has unexpected before state")
+    if change.exists_after:
+        if change.after_hash.len == 0:
+            return preflight_conflict_bool("journal entry missing after hash")
+        var after_hash = io_util.sha256_text(change.after_text.as_str())
+        let after_ok = after_hash.as_str().equal(change.after_hash.as_str())
+        after_hash.release()
+        if not after_ok:
+            return preflight_conflict_bool("journal after hash does not match recorded bytes")
+    else:
+        if change.after_hash.len != 0 or change.after_text.len != 0:
+            return preflight_conflict_bool("removed journal document has unexpected after state")
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_entry_equal(left: changeset.ChangeEntry, right: changeset.ChangeEntry) -> bool:
+    return left.path.as_str().equal(right.path.as_str()) and
+        left.doc_kind.as_str().equal(right.doc_kind.as_str()) and
+        left.stable_id.as_str().equal(right.stable_id.as_str()) and
+        left.exists_before == right.exists_before and
+        left.exists_after == right.exists_after and
+        left.before_hash.as_str().equal(right.before_hash.as_str()) and
+        left.after_hash.as_str().equal(right.after_hash.as_str()) and
+        left.before_text.as_str().equal(right.before_text.as_str()) and
+        left.after_text.as_str().equal(right.after_text.as_str())
+
+
+function preflight_entry_is_inverse(forward: changeset.ChangeEntry, inverse: changeset.ChangeEntry) -> bool:
+    return forward.path.as_str().equal(inverse.path.as_str()) and
+        forward.doc_kind.as_str().equal(inverse.doc_kind.as_str()) and
+        forward.stable_id.as_str().equal(inverse.stable_id.as_str()) and
+        forward.exists_before == inverse.exists_after and
+        forward.exists_after == inverse.exists_before and
+        forward.before_hash.as_str().equal(inverse.after_hash.as_str()) and
+        forward.after_hash.as_str().equal(inverse.before_hash.as_str()) and
+        forward.before_text.as_str().equal(inverse.after_text.as_str()) and
+        forward.after_text.as_str().equal(inverse.before_text.as_str())
+
+
+function preflight_find_target_forward(
+    st: state_mod.ProjectState,
+    target_txn: str,
+) -> Option[ptr[state_mod.CommitRecord]]:
+    if st.history.len() <= 1z:
+        return Option[ptr[state_mod.CommitRecord]].none()
+    var index = st.history.len() - 1z
+    while index > 0:
+        index -= 1
+        let rp = st.history.get(index) else:
+            break
+        let rec = unsafe: read(rp)
+        if rec.changes.kind != json.JsonKind.null_:
+            if rec.txn_id.as_str().equal(target_txn) and
+                (rec.kind.as_str().equal("commit") or rec.kind.as_str().equal("redo")):
+                return Option[ptr[state_mod.CommitRecord]].some(value = rp)
+        else:
+            if preflight_legacy_txn_matches(target_txn, rec.revision.as_str()):
+                return Option[ptr[state_mod.CommitRecord]].some(value = rp)
+    return Option[ptr[state_mod.CommitRecord]].none()
+
+
+function preflight_validate_state(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+) -> Result[int, errors.RuntimeError]:
+    var disk_state = state_mod.load_state(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        failure.release()
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "current state cannot be parsed during recovery")
+    defer: disk_state.release()
+    if disk_state.revision.as_str().equal(journal_ref.new_revision.as_str()):
+        var disk_json = state_mod.state_json(disk_state)
+        defer: disk_json.release()
+        var new_json = state_mod.state_json(journal_ref.new_state)
+        defer: new_json.release()
+        if not preflight_json_equal(disk_json, new_json):
+            return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "state at journal new revision differs from manifest new state")
+        return Result[int, errors.RuntimeError].success(value = 1)
+    if not disk_state.revision.as_str().equal(journal_ref.old_revision.as_str()):
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "on-disk state revision is unrelated to pending journal")
+    if disk_state.history.len() + 1z != journal_ref.new_state.history.len():
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "new state history length is not one event after current state")
+    if disk_state.next_revision + 1ul != journal_ref.new_state.next_revision:
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "new state revision counter transition is inconsistent")
+    if disk_state.next_draft != journal_ref.new_state.next_draft or
+        disk_state.next_report != journal_ref.new_state.next_report:
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "new state counters changed outside the journal transition")
+    if not disk_state.format.as_str().equal(journal_ref.new_state.format.as_str()):
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "new state format differs from current state")
+    var disk_json = state_mod.state_json(disk_state)
+    defer: disk_json.release()
+    var new_json = state_mod.state_json(journal_ref.new_state)
+    defer: new_json.release()
+    let old_hist_opt = disk_json.get_array("history") else:
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "current state history is missing")
+    let new_hist_opt = new_json.get_array("history") else:
+        return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "manifest new state history is missing")
+    var old_hist = old_hist_opt
+    var new_hist = new_hist_opt
+    var index: ptr_uint = 0
+    while index < disk_state.history.len():
+        let op = unsafe: read(old_hist).array_get(index) else:
+            return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "current state history array is truncated")
+        let np = unsafe: read(new_hist).array_get(index) else:
+            return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "manifest history array is truncated")
+        if not preflight_json_equal(unsafe: read(op), unsafe: read(np)):
+            return doc_util.fail[int]("BOBA_RECOVERY_CONFLICT", "manifest history prefix does not match current state history")
+        index += 1
+    return Result[int, errors.RuntimeError].success(value = 0)
+
+
+function preflight_validate_receipt(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+    last_rec: state_mod.CommitRecord,
+) -> Result[bool, errors.RuntimeError]:
+    if journal_ref.receipt_scope.len == 0 or journal_ref.request_hash.len == 0:
+        return preflight_conflict_bool("transaction manifest is missing receipt identity")
+    if not journal_ref.response.is_object():
+        return preflight_conflict_bool("transaction manifest response is not an object")
+    var response_copy = journal_ref.response.clone()
+    defer: response_copy.release()
+    match response_copy.get_bool("ok"):
+        Option.some as ok_value:
+            if not ok_value.value:
+                return preflight_conflict_bool("transaction manifest response is not a success")
+        Option.none:
+            return preflight_conflict_bool("transaction manifest response is missing ok")
+    match response_copy.get_string("revision"):
+        Option.some as rev_value:
+            if not rev_value.value.equal(journal_ref.new_revision.as_str()):
+                return preflight_conflict_bool("transaction manifest response revision does not match journal")
+        Option.none:
+            return preflight_conflict_bool("transaction manifest response is missing revision")
+    let result_opt = response_copy.get_object("result") else:
+        return preflight_conflict_bool("transaction manifest response is missing result object")
+    var result_obj = result_opt
+    match result_obj.get_int("changed_document_count"):
+        Option.some as count_value:
+            if count_value.value != long<-journal_ref.entries.len():
+                return preflight_conflict_bool("transaction manifest response changed count does not match entries")
+        Option.none:
+            return preflight_conflict_bool("transaction manifest response is missing changed count")
+    if journal_ref.kind.as_str().equal("commit"):
+        match result_obj.get_string("transaction"):
+            Option.some as txn_value:
+                if not txn_value.value.equal(journal_ref.draft_id.as_str()):
+                    return preflight_conflict_bool("transaction manifest response transaction does not match draft id")
+            Option.none:
+                return preflight_conflict_bool("transaction manifest response is missing transaction")
+        var prefix = string.String.create()
+        defer: prefix.release()
+        prefix.append("draft.commit|")
+        prefix.append(journal_ref.draft_id.as_str())
+        prefix.push_byte(124)
+        if not journal_ref.receipt_scope.as_str().starts_with(prefix.as_str()):
+            return preflight_conflict_bool("transaction manifest receipt scope does not match draft commit")
+    else:
+        match result_obj.get_string("transaction_id"):
+            Option.some as txn_value:
+                if not txn_value.value.equal(last_rec.txn_id.as_str()):
+                    return preflight_conflict_bool("transaction manifest response target transaction does not match history")
+            Option.none:
+                return preflight_conflict_bool("transaction manifest response is missing target transaction")
+        var prefix = string.String.create()
+        defer: prefix.release()
+        if journal_ref.kind.as_str().equal("undo"):
+            prefix.append("history.undo|")
+        else:
+            prefix.append("history.redo|")
+        if not journal_ref.receipt_scope.as_str().starts_with(prefix.as_str()):
+            return preflight_conflict_bool("transaction manifest receipt scope does not match history operation")
+    var receipts = load_receipts(project.root.as_str()) else as failure:
+        failure.release()
+        return preflight_conflict_bool("transaction receipts cannot be parsed during recovery")
+    defer: receipts.release()
+    let existing = receipts.find(journal_ref.receipt_scope.as_str())
+    if existing != null:
+        let item = unsafe: read(existing)
+        if not item.transaction_id.as_str().equal(journal_ref.transaction_id.as_str()) or
+            not item.kind.as_str().equal(journal_ref.kind.as_str()) or
+            not item.request_hash.as_str().equal(journal_ref.request_hash.as_str()) or
+            not preflight_json_equal(item.response, journal_ref.response):
+            return preflight_conflict_bool("existing receipt for transaction scope is unrelated")
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_validate_draft(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+    phase: int,
+) -> Result[bool, errors.RuntimeError]:
+    if journal_ref.kind.as_str().equal("commit"):
+        if journal_ref.draft_id.len == 0:
+            return preflight_conflict_bool("commit journal is missing its committed draft id")
+    else:
+        if journal_ref.draft_id.len > 0:
+            return preflight_conflict_bool("undo or redo journal must not reference a draft")
+    var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
+        failure.release()
+        return preflight_conflict_bool("draft store cannot be parsed during recovery")
+    defer: drafts.release()
+    if journal_ref.draft_id.len == 0:
+        return Result[bool, errors.RuntimeError].success(value = true)
+    match drafts.find_draft(journal_ref.draft_id.as_str()):
+        Option.some as index:
+            let dp = drafts.drafts.get(index.value) else:
+                return preflight_conflict_bool("referenced draft is missing")
+            let draft = unsafe: read(dp)
+            if not draft.mode.as_str().equal("multi"):
+                return preflight_conflict_bool("referenced draft is not a multi transaction")
+            if not draft.base_revision.as_str().equal(journal_ref.old_revision.as_str()):
+                return preflight_conflict_bool("referenced draft base revision does not match journal")
+        Option.none:
+            if phase == 0:
+                return preflight_conflict_bool("committed draft disappeared before new state was saved")
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_validate_entry_mapping(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+    expected_entries: vec.Vec[changeset.ChangeEntry],
+) -> Result[bool, errors.RuntimeError]:
+    if journal_ref.entries.len() != expected_entries.len():
+        return preflight_conflict_bool("journal entries do not match history change count")
+    if journal_ref.entries.len() == 0:
+        return preflight_conflict_bool("transaction journal has no file entries")
+    var index: ptr_uint = 0
+    while index < journal_ref.entries.len():
+        let ep = journal_ref.entries.get(index) else:
+            return preflight_conflict_bool("journal entry missing")
+        let cp = expected_entries.get(index) else:
+            return preflight_conflict_bool("history change missing")
+        let entry = unsafe: read(ep)
+        let change = unsafe: read(cp)
+        if entry.index != long<-index:
+            return preflight_conflict_bool("journal entry index is not sequential and unique")
+        if not entry.path.as_str().equal(change.path.as_str()) or
+            not entry.doc_kind.as_str().equal(change.doc_kind.as_str()) or
+            not entry.stable_id.as_str().equal(change.stable_id.as_str()) or
+            entry.exists_before != change.exists_before or
+            entry.exists_after != change.exists_after or
+            not entry.before_hash.as_str().equal(change.before_hash.as_str()) or
+            not entry.after_hash.as_str().equal(change.after_hash.as_str()):
+            return preflight_conflict_bool("journal entry does not match the history change at its index")
+        let path_ok = validate_destination_path(project, entry.path.as_str(), entry.doc_kind.as_str()) else as failure:
+            failure.release()
+            return preflight_conflict_bool("journal entry destination path is invalid")
+        let _ = path_ok
+        var expected_before_stage = string.String.create()
+        var expected_after_stage = string.String.create()
+        expected_before_stage.append(".boba/txn/stage/")
+        expected_before_stage.append(journal_ref.transaction_id.as_str())
+        expected_before_stage.push_byte(47)
+        expected_before_stage.push_byte(98)
+        fmt_mod.append_ptr_uint(ref_of(expected_before_stage), index)
+        expected_before_stage.append(".bin")
+        expected_after_stage.append(".boba/txn/stage/")
+        expected_after_stage.append(journal_ref.transaction_id.as_str())
+        expected_after_stage.push_byte(47)
+        expected_after_stage.push_byte(97)
+        fmt_mod.append_ptr_uint(ref_of(expected_after_stage), index)
+        expected_after_stage.append(".bin")
+        let before_stage_ok = entry.stage_before.as_str().equal(expected_before_stage.as_str())
+        let after_stage_ok = entry.stage_after.as_str().equal(expected_after_stage.as_str())
+        expected_before_stage.release()
+        expected_after_stage.release()
+        if not before_stage_ok or not after_stage_ok:
+            return preflight_conflict_bool("journal entry staging path does not belong to this transaction index")
+        var previous: ptr_uint = 0
+        while previous < index:
+            let pp = expected_entries.get(previous) else:
+                return preflight_conflict_bool("history change missing")
+            if unsafe: read(pp).path.as_str().equal(change.path.as_str()):
+                return preflight_conflict_bool("journal contains duplicate destination paths")
+            previous += 1
+        index += 1
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_check_stage_payload(
+    project: ref[project_mod.Project],
+    entry: JournalEntry,
+    stage_rel: str,
+    expected_hash: str,
+    what: str,
+) -> Result[bool, errors.RuntimeError]:
+    if stage_rel.len == 0 or expected_hash.len == 0:
+        return preflight_conflict_bool("journal staged payload identity is missing")
+    var abs_path = join_root(project.root.as_str(), stage_rel)
+    defer: abs_path.release()
+    if not fs.exists(abs_path.as_str()):
+        return preflight_conflict_bool("journal staged payload is missing")
+    var hash_now = current_file_hash(abs_path.as_str()) else as failure:
+        failure.release()
+        return preflight_conflict_bool("journal staged payload cannot be read")
+    let hash_ok = hash_now.as_str().equal(expected_hash)
+    hash_now.release()
+    let _ = what
+    if not hash_ok:
+        return preflight_conflict_bool("journal staged payload hash does not match manifest entry")
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_validate_entry_files(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+    phase: int,
+) -> Result[bool, errors.RuntimeError]:
+    var index: ptr_uint = 0
+    while index < journal_ref.entries.len():
+        let ep = journal_ref.entries.get(index) else:
+            return preflight_conflict_bool("journal entry missing")
+        let entry = unsafe: read(ep)
+        var target_abs = project_mod.resolve_output_path(project.root.as_str(), entry.path.as_str()) else as failure:
+            failure.release()
+            return preflight_conflict_bool("journal destination path cannot be resolved")
+        defer: target_abs.release()
+        let exists_now = fs.exists(target_abs.as_str())
+        var now_hash = string.String.create()
+        var hash_ready = false
+        if exists_now:
+            var hash_res = current_file_hash(target_abs.as_str()) else as failure:
+                failure.release()
+                return preflight_conflict_bool("journal destination cannot be read for recovery")
+            now_hash.release()
+            now_hash = hash_res
+            hash_ready = true
+        var matches_before = false
+        if entry.exists_before:
+            if exists_now and hash_ready and now_hash.as_str().equal(entry.before_hash.as_str()):
+                matches_before = true
+        else:
+            if not exists_now:
+                matches_before = true
+        var matches_after = false
+        if entry.exists_after:
+            if exists_now and hash_ready and now_hash.as_str().equal(entry.after_hash.as_str()):
+                matches_after = true
+        else:
+            if not exists_now:
+                matches_after = true
+        now_hash.release()
+        if phase == 1:
+            if not matches_after:
+                return preflight_conflict_bool("destination does not match committed after state during recovery")
+            index += 1
+            continue
+        if not journal_ref.decision:
+            if not matches_before:
+                return preflight_conflict_bool("destination changed before durable transaction decision")
+            if entry.exists_before:
+                let before_ok = preflight_check_stage_payload(
+                    project, entry, entry.stage_before.as_str(), entry.before_hash.as_str(), "before",
+                ) else as failure:
+                    return Result[bool, errors.RuntimeError].failure(error = failure)
+                let _ = before_ok
+            if entry.exists_after:
+                let after_ok = preflight_check_stage_payload(
+                    project, entry, entry.stage_after.as_str(), entry.after_hash.as_str(), "after",
+                ) else as failure:
+                    return Result[bool, errors.RuntimeError].failure(error = failure)
+                let _ = after_ok
+            index += 1
+            continue
+        # Decision true, old state: allow legitimate partial publication.
+        if entry.exists_before:
+            let before_ok = preflight_check_stage_payload(
+                project, entry, entry.stage_before.as_str(), entry.before_hash.as_str(), "before",
+            ) else as failure:
+                return Result[bool, errors.RuntimeError].failure(error = failure)
+            let _ = before_ok
+        if matches_after:
+            # Consumed staging is acceptable once destination has expected after.
+            if entry.exists_after:
+                var stage_abs = join_root(project.root.as_str(), entry.stage_after.as_str())
+                let leftover = fs.exists(stage_abs.as_str())
+                if leftover:
+                    var leftover_hash = current_file_hash(stage_abs.as_str()) else as failure:
+                        stage_abs.release()
+                        failure.release()
+                        return preflight_conflict_bool("leftover staged payload cannot be read")
+                    let leftover_ok = leftover_hash.as_str().equal(entry.after_hash.as_str())
+                    leftover_hash.release()
+                    if not leftover_ok:
+                        stage_abs.release()
+                        return preflight_conflict_bool("leftover staged payload is corrupt")
+                stage_abs.release()
+        else if matches_before:
+            if entry.exists_after:
+                let after_ok = preflight_check_stage_payload(
+                    project, entry, entry.stage_after.as_str(), entry.after_hash.as_str(), "after",
+                ) else as failure:
+                    return Result[bool, errors.RuntimeError].failure(error = failure)
+                let _ = after_ok
+        else:
+            return preflight_conflict_bool("destination matches neither expected before nor after state")
+        index += 1
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function preflight_journal_locked(
+    project: ref[project_mod.Project],
+    journal_ref: ref[LoadedJournal],
+) -> Result[bool, errors.RuntimeError]:
+    if not journal_ref.kind.as_str().equal("commit") and
+        not journal_ref.kind.as_str().equal("undo") and
+        not journal_ref.kind.as_str().equal("redo"):
+        return preflight_conflict_bool("transaction manifest has unsupported operation kind")
+    var expected_transaction_id = string.String.create()
+    expected_transaction_id.append("txn-")
+    expected_transaction_id.append(journal_ref.new_revision.as_str())
+    let transaction_id_ok = journal_ref.transaction_id.as_str().equal(expected_transaction_id.as_str())
+    expected_transaction_id.release()
+    if not transaction_id_ok:
+        return preflight_conflict_bool("transaction manifest identity does not match new revision")
+    if not journal_ref.transaction_id.as_str().equal(journal_ref.new_revision.as_str()) and
+        not journal_ref.transaction_id.as_str().starts_with("txn-"):
+        return preflight_conflict_bool("transaction manifest identity is malformed")
+    if journal_ref.old_revision.as_str().equal(journal_ref.new_revision.as_str()):
+        return preflight_conflict_bool("transaction revisions do not advance")
+    if journal_ref.new_state.revision.as_str().len == 0 or
+        not journal_ref.new_revision.as_str().equal(journal_ref.new_state.revision.as_str()):
+        return preflight_conflict_bool("manifest new revision does not match new state revision")
+    if journal_ref.new_state.history.len() == 0:
+        return preflight_conflict_bool("manifest new state has no history event")
+    let last_ptr = journal_ref.new_state.history.last() else:
+        return preflight_conflict_bool("manifest new state history tail is missing")
+    let last_rec = unsafe: read(last_ptr)
+    if not last_rec.revision.as_str().equal(journal_ref.new_revision.as_str()) or
+        not last_rec.previous.as_str().equal(journal_ref.old_revision.as_str()) or
+        not last_rec.kind.as_str().equal(journal_ref.kind.as_str()):
+        return preflight_conflict_bool("manifest history event does not match journal revision transition or kind")
+    if last_rec.changes.kind == json.JsonKind.null_:
+        return preflight_conflict_bool("manifest history event is missing structured changes")
+    if journal_ref.kind.as_str().equal("commit"):
+        if not last_rec.txn_id.as_str().equal(journal_ref.new_revision.as_str()):
+            return preflight_conflict_bool("commit history transaction identity does not match new revision")
+        if last_rec.undo_of.len > 0 or last_rec.redo_of.len > 0:
+            return preflight_conflict_bool("commit history event must not reference undo or redo target")
+    else:
+        var target_txn = string.String.create()
+        defer: target_txn.release()
+        if journal_ref.kind.as_str().equal("undo"):
+            target_txn.append(last_rec.undo_of.as_str())
+            if last_rec.redo_of.len > 0:
+                return preflight_conflict_bool("undo history event must not also reference redo target")
+        else:
+            target_txn.append(last_rec.redo_of.as_str())
+            if last_rec.undo_of.len > 0:
+                return preflight_conflict_bool("redo history event must not also reference undo target")
+        if target_txn.len == 0 or not last_rec.txn_id.as_str().equal(target_txn.as_str()) or
+            last_rec.txn_id.as_str().equal(journal_ref.new_revision.as_str()):
+            return preflight_conflict_bool("undo or redo history event target identity is inconsistent")
+        let target_opt = preflight_find_target_forward(journal_ref.new_state, target_txn.as_str())
+        let target_ptr = target_opt else:
+            return preflight_conflict_bool("undo or redo history target forward record is missing")
+        let target_rec = unsafe: read(target_ptr)
+        if target_rec.changes.kind != json.JsonKind.null_:
+            var target_entries = changeset.change_entries_from_json(target_rec.changes) else as failure:
+                failure.release()
+                return preflight_conflict_bool("undo or redo target history changes are malformed")
+            defer: changeset.release_change_entries(ref_of(target_entries))
+            var ti: ptr_uint = 0
+            while ti < target_entries.len():
+                let tp = target_entries.get(ti) else:
+                    return preflight_conflict_bool("target history change missing")
+                let target_ok = try preflight_change_valid(project, unsafe: read(tp))
+                let _ = target_ok
+                ti += 1
+            # Compared against manifest history changes below after parsing; record target metadata.
+        else:
+            if not preflight_legacy_txn_matches(target_txn.as_str(), target_rec.revision.as_str()):
+                return preflight_conflict_bool("undo or redo target history record does not match target identity")
+    var expected_entries = changeset.change_entries_from_json(last_rec.changes) else as failure:
+        failure.release()
+        return preflight_conflict_bool("manifest history changes are malformed")
+    defer: changeset.release_change_entries(ref_of(expected_entries))
+    var ei: ptr_uint = 0
+    while ei < expected_entries.len():
+        let ep = expected_entries.get(ei) else:
+            return preflight_conflict_bool("manifest history change missing")
+        let change_ok = try preflight_change_valid(project, unsafe: read(ep))
+        let _ = change_ok
+        ei += 1
+    # Verify direction against the target transaction for undo/redo.
+    if journal_ref.kind.as_str().equal("undo") or journal_ref.kind.as_str().equal("redo"):
+        var target_txn2 = string.String.create()
+        defer: target_txn2.release()
+        if journal_ref.kind.as_str().equal("undo"):
+            target_txn2.append(last_rec.undo_of.as_str())
+        else:
+            target_txn2.append(last_rec.redo_of.as_str())
+        let target_opt2 = preflight_find_target_forward(journal_ref.new_state, target_txn2.as_str())
+        let target_ptr2 = target_opt2 else:
+            return preflight_conflict_bool("undo or redo target forward record is missing")
+        let target_rec2 = unsafe: read(target_ptr2)
+        if target_rec2.changes.kind != json.JsonKind.null_:
+            var target_entries2 = changeset.change_entries_from_json(target_rec2.changes) else as failure:
+                failure.release()
+                return preflight_conflict_bool("undo or redo target history changes are malformed")
+            defer: changeset.release_change_entries(ref_of(target_entries2))
+            if target_entries2.len() != expected_entries.len():
+                return preflight_conflict_bool("undo or redo change count differs from target transaction")
+            var ti2: ptr_uint = 0
+            while ti2 < expected_entries.len():
+                let tp2 = target_entries2.get(ti2) else:
+                    return preflight_conflict_bool("target history change missing")
+                let ep2 = expected_entries.get(ti2) else:
+                    return preflight_conflict_bool("manifest history change missing")
+                var direction_ok = false
+                if journal_ref.kind.as_str().equal("undo"):
+                    direction_ok = preflight_entry_is_inverse(unsafe: read(tp2), unsafe: read(ep2))
+                else:
+                    direction_ok = preflight_entry_equal(unsafe: read(tp2), unsafe: read(ep2))
+                if not direction_ok:
+                    return preflight_conflict_bool("undo or redo change direction does not match history target")
+                ti2 += 1
+        else:
+            if expected_entries.len() != 1:
+                return preflight_conflict_bool("legacy undo or redo target requires one change entry")
+            let ep3 = expected_entries.get(0) else:
+                return preflight_conflict_bool("manifest history change missing")
+            let ce3 = unsafe: read(ep3)
+            if not ce3.path.as_str().equal(target_rec2.path.as_str()) or
+                not ce3.exists_before or not ce3.exists_after:
+                return preflight_conflict_bool("legacy undo or redo entry path or existence does not match target")
+            var hashes_ok = false
+            if journal_ref.kind.as_str().equal("undo"):
+                hashes_ok = ce3.before_hash.as_str().equal(target_rec2.after_hash.as_str()) and
+                    ce3.after_hash.as_str().equal(target_rec2.before_hash.as_str())
+            else:
+                hashes_ok = ce3.before_hash.as_str().equal(target_rec2.before_hash.as_str()) and
+                    ce3.after_hash.as_str().equal(target_rec2.after_hash.as_str())
+            if not hashes_ok:
+                return preflight_conflict_bool("legacy undo or redo hashes do not match target record")
+    let mapping_ok = try preflight_validate_entry_mapping(ref_of(project), ref_of(journal_ref), expected_entries)
+    let _ = mapping_ok
+    let receipt_ok = try preflight_validate_receipt(ref_of(project), ref_of(journal_ref), last_rec)
+    let _ = receipt_ok
+    let phase = try preflight_validate_state(ref_of(project), ref_of(journal_ref))
+    let draft_ok = try preflight_validate_draft(ref_of(project), ref_of(journal_ref), phase)
+    let _ = draft_ok
+    let files_ok = try preflight_validate_entry_files(ref_of(project), ref_of(journal_ref), phase)
+    let _ = files_ok
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
 public function recover_journal_locked(
     project: ref[project_mod.Project],
 ) -> Result[bool, errors.RuntimeError]:
@@ -1066,6 +1670,8 @@ public function recover_journal_locked(
         return Result[bool, errors.RuntimeError].failure(error = failure)
     defer: loaded.release()
     var journal = loaded
+    let preflight_ok = try preflight_journal_locked(ref_of(project), ref_of(journal))
+    let _ = preflight_ok
     if not journal.decision:
         # Process died before durable decision: no authored file was replaced.
         let cleaned = try cleanup_txn(ref_of(project), journal.transaction_id.as_str())

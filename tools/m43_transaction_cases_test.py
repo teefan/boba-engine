@@ -1861,6 +1861,307 @@ def case_mixed_history_chronology_and_legacy():
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def prepare_pending_after_decision(prefix, key="preflight-commit"):
+    ws, project = fresh_workshop(prefix)
+    draft = prepare_multi_commit(project)
+    payload = {
+        "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft,
+        "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": key,
+    }
+    proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": "txn_after_decision"})
+    require(proc.returncode == 91, f"preflight template crash expected 91, got {proc.returncode} stderr={proc.stderr!r}")
+    require((project / ".boba/txn/manifest.json").exists(), "preflight template has no manifest")
+    return ws, project
+
+
+def clone_workspace(template_ws, template_project, prefix):
+    (ROOT / "tmp").mkdir(exist_ok=True)
+    ws = pathlib.Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT / "tmp"))
+    shutil.copytree(template_ws, ws, dirs_exist_ok=True)
+    return ws, ws / template_project.relative_to(template_ws)
+
+
+def recovery_fixture_snapshot(project):
+    snapshot = {}
+    for base in (project / "content", project / ".boba"):
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file():
+                snapshot[str(path.relative_to(project))] = path.read_bytes()
+    return snapshot
+
+
+def assert_fixture_unchanged(project, before, label):
+    after = recovery_fixture_snapshot(project)
+    changed = [rel for rel in sorted(set(before) | set(after)) if before.get(rel) != after.get(rel)]
+    require(not changed, f"{label}: recovery changed fixture paths {changed}")
+
+
+def assert_preflight_conflict_repeatable(project, label):
+    before = recovery_fixture_snapshot(project)
+    rc, resp = request(project, "project.summary")
+    require(rc == 3 and code_of(resp) == "BOBA_RECOVERY_CONFLICT",
+            f"{label}: expected repeatable BOBA_RECOVERY_CONFLICT, got rc={rc} {resp}")
+    assert_fixture_unchanged(project, before, label)
+    require((project / ".boba/txn/manifest.json").exists(), f"{label}: manifest removed on conflict")
+    rc2, resp2 = request(project, "project.summary")
+    require(rc2 == 3 and code_of(resp2) == "BOBA_RECOVERY_CONFLICT",
+            f"{label}: repeated recovery did not refuse: rc={rc2} {resp2}")
+    assert_fixture_unchanged(project, before, f"{label} repeat")
+
+
+def read_manifest_json(project):
+    return json.loads((project / ".boba/txn/manifest.json").read_text())
+
+
+def write_manifest_json(project, obj):
+    (project / ".boba/txn/manifest.json").write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+
+
+def case_journal_preflight_before_recovery_writes():
+    expected_content = capture_reference_content("m431-preflight-ref-")
+    template_ws, template_project = prepare_pending_after_decision("m431-preflight-template-")
+    try:
+        mutations = []
+        def mutation(name):
+            def register(fn):
+                mutations.append((name, fn))
+                return fn
+            return register
+
+        @mutation("remove_entry")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"] = m["entries"][:-1]
+            write_manifest_json(project, m)
+
+        @mutation("empty_entries")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"] = []
+            write_manifest_json(project, m)
+
+        @mutation("duplicate_index")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"][1]["index"] = m["entries"][0]["index"]
+            write_manifest_json(project, m)
+
+        @mutation("duplicate_path")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"][1]["path"] = m["entries"][0]["path"]
+            write_manifest_json(project, m)
+
+        @mutation("duplicate_entry")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"].append(dict(m["entries"][0]))
+            write_manifest_json(project, m)
+
+        @mutation("change_transaction_identity")
+        def _(project):
+            m = read_manifest_json(project)
+            m["transaction_id"] = "txn-r99"
+            write_manifest_json(project, m)
+
+        @mutation("change_revision")
+        def _(project):
+            m = read_manifest_json(project)
+            m["old_revision"] = "r9"
+            write_manifest_json(project, m)
+
+        @mutation("change_new_revision")
+        def _(project):
+            m = read_manifest_json(project)
+            m["new_revision"] = "r9"
+            write_manifest_json(project, m)
+
+        @mutation("change_kind")
+        def _(project):
+            m = read_manifest_json(project)
+            m["kind"] = "redo"
+            write_manifest_json(project, m)
+
+        @mutation("alter_entry_hash")
+        def _(project):
+            m = read_manifest_json(project)
+            m["entries"][0]["after_hash"] = "0" * 64
+            write_manifest_json(project, m)
+
+        @mutation("tamper_history_change_hash")
+        def _(project):
+            m = read_manifest_json(project)
+            m["new_state"]["history"][-1]["changes"][0]["after_hash"] = "0" * 64
+            write_manifest_json(project, m)
+
+        @mutation("damage_last_stage_after")
+        def _(project):
+            m = read_manifest_json(project)
+            stage_rel = m["entries"][-1]["stage_after"]
+            stage_path = project / stage_rel
+            require(stage_path.exists(), "last entry stage_after missing before damage")
+            stage_path.write_text("damaged staged payload")
+
+        @mutation("damage_last_stage_before")
+        def _(project):
+            m = read_manifest_json(project)
+            stage_rel = m["entries"][-1]["stage_before"]
+            stage_path = project / stage_rel
+            require(stage_path.exists(), "last entry stage_before missing before damage")
+            stage_path.write_text("damaged previous payload")
+
+        @mutation("unrelated_new_state")
+        def _(project):
+            m = read_manifest_json(project)
+            new_state = m["new_state"]
+            new_state["history"][-1]["edit_kind"] = "unrelated.tamper"
+            (project / ".boba/state.json").write_text(json.dumps(new_state, indent=2, sort_keys=True) + "\n")
+
+        @mutation("newer_state")
+        def _(project):
+            m = read_manifest_json(project)
+            newer = m["new_state"]
+            newer["revision"] = "r3"
+            newer["next_revision"] = 4
+            newer["history"].append({
+                "revision": "r3", "previous": "r2", "kind": "commit",
+                "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                "node": "station", "component": "crafting", "type_id": "workshop.recipe_binding",
+                "field": "binding.recipe", "before": None, "after": None,
+                "before_hash": "", "after_hash": "", "undo_of": "",
+                "edit_kind": "property.set", "before_document": None, "after_document": None,
+                "txn_id": "r3", "redo_of": "", "changes": [],
+            })
+            (project / ".boba/state.json").write_text(json.dumps(newer, indent=2, sort_keys=True) + "\n")
+
+        for name, mutate in mutations:
+            ws_m, project_m = clone_workspace(template_ws, template_project, f"m431-preflight-{name}-")
+            try:
+                mutate(project_m)
+                assert_preflight_conflict_repeatable(project_m, name)
+            finally:
+                shutil.rmtree(ws_m, ignore_errors=True)
+        print(f"ok   - journal preflight rejects {len(mutations)} corruptions before any recovery write, repeatably, preserving evidence")
+
+        # Legitimate partial publication: first creation already published and its
+        # staging consumed; remaining still-needed stages are verified and published.
+        ws_p, project_p = clone_workspace(template_ws, template_project, "m431-preflight-partial-")
+        try:
+            m = read_manifest_json(project_p)
+            first = m["entries"][0]
+            stage_path = project_p / first["stage_after"]
+            target_path = project_p / first["path"]
+            require(stage_path.exists() and not target_path.exists(), "partial setup files mismatch")
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(stage_path, target_path)
+            require(not stage_path.exists() and target_path.exists(), "partial publication simulation failed")
+            rc, resp = request(project_p, "project.summary")
+            require(rc == 0 and resp.get("ok") and resp["revision"] == "r2", f"partial publication recovery failed: {resp}")
+            require(not (project_p / ".boba/txn/manifest.json").exists(), "partial recovery left manifest")
+            assert_content_matches(project_p, expected_content)
+            state = history_state(project_p)
+            require(len(state["history"]) == 1 and state["revision"] == "r2", f"partial recovery history mismatch: {state}")
+            drafts = json.loads((project_p / ".boba/drafts.json").read_text())
+            require(drafts["drafts"] == [], "partial recovery kept committed draft")
+        finally:
+            shutil.rmtree(ws_p, ignore_errors=True)
+
+        # Already-persisted new state (crash after state save) and a repeated read.
+        ws_s, project_s = fresh_workshop("m431-preflight-state-new-")
+        try:
+            draft = prepare_multi_commit(project_s)
+            payload = {
+                "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft,
+                "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": "state-new-commit",
+            }
+            proc = raw_request(project_s, payload, {"BOBA_TEST_CRASH_POINT": "txn_after_state_save"})
+            require(proc.returncode == 140, f"state-new crash expected 140, got {proc.returncode} stderr={proc.stderr!r}")
+            rc, resp = request(project_s, "project.summary")
+            require(rc == 0 and resp.get("ok") and resp["revision"] == "r2", f"new-state recovery failed: {resp}")
+            state_after_first = (project_s / ".boba/state.json").read_bytes()
+            receipts_after_first = (project_s / ".boba/txn/receipts.json").read_bytes()
+            require(not (project_s / ".boba/txn/manifest.json").exists(), "new-state recovery left manifest")
+            assert_content_matches(project_s, expected_content)
+            state = history_state(project_s)
+            require(len(state["history"]) == 1, "new-state recovery duplicated history")
+            rc, resp2 = request(project_s, "project.summary")
+            require(rc == 0 and resp2.get("ok") and resp2["revision"] == "r2", "second read after recovery failed")
+            require((project_s / ".boba/state.json").read_bytes() == state_after_first, "second read rewrote state")
+            require((project_s / ".boba/txn/receipts.json").read_bytes() == receipts_after_first, "second read rewrote receipts")
+            require(len(history_state(project_s)["history"]) == 1, "second read duplicated history")
+        finally:
+            shutil.rmtree(ws_s, ignore_errors=True)
+
+        # Unrelated draft and receipt handling.
+        ws_d, project_d = fresh_workshop("m431-preflight-otherdraft-")
+        try:
+            target_draft = begin(project_d, "r1", "multi")["transaction"]
+            rc, b = batch(project_d, target_draft, "r1", 0, workshop_ops())
+            require(rc == 0 and b.get("ok"), f"other-draft setup batch failed: {b}")
+            unrelated_draft = begin(project_d, "r1", "multi")["transaction"]
+            drafts_before = json.loads((project_d / ".boba/drafts.json").read_text())
+            unrelated_obj = [d for d in drafts_before["drafts"] if d["id"] == unrelated_draft][0]
+            payload = {
+                "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": target_draft,
+                "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": "other-draft-commit",
+            }
+            proc = raw_request(project_d, payload, {"BOBA_TEST_CRASH_POINT": "txn_after_decision"})
+            require(proc.returncode == 91, f"other-draft crash expected 91, got {proc.returncode}")
+            # Cloning this pending fixture lets us tamper draft_id while keeping both drafts.
+            ws_t, project_t = clone_workspace(ws_d, project_d, "m431-preflight-draft-tamper-")
+            try:
+                m = read_manifest_json(project_t)
+                m["draft_id"] = unrelated_draft
+                write_manifest_json(project_t, m)
+                assert_preflight_conflict_repeatable(project_t, "unrelated_draft_id")
+            finally:
+                shutil.rmtree(ws_t, ignore_errors=True)
+            rc, resp = request(project_d, "project.summary")
+            require(rc == 0 and resp.get("ok") and resp["revision"] == "r2", f"unrelated draft recovery failed: {resp}")
+            drafts_after = json.loads((project_d / ".boba/drafts.json").read_text())
+            require([d["id"] for d in drafts_after["drafts"]] == [unrelated_draft], f"unrelated draft not preserved: {drafts_after}")
+            require(drafts_after["drafts"][0] == unrelated_obj, "unrelated draft contents changed")
+            assert_content_matches(project_d, expected_content)
+        finally:
+            shutil.rmtree(ws_d, ignore_errors=True)
+
+        ws_r, project_r = clone_workspace(template_ws, template_project, "m431-preflight-receipts-")
+        try:
+            m = read_manifest_json(project_r)
+            receipts_path = project_r / ".boba/txn/receipts.json"
+            unrelated_entry = {
+                "scope": "unrelated|scope", "transaction_id": "txn-other", "kind": "commit",
+                "request_hash": "unrelatedhash", "response": {"ok": True, "revision": "r9", "result": {}},
+            }
+            receipts_path.write_text(json.dumps({"format": "boba.receipts.v1", "entries": [unrelated_entry]}, indent=2, sort_keys=True) + "\n")
+            rc, resp = request(project_r, "project.summary")
+            require(rc == 0 and resp.get("ok") and resp["revision"] == "r2", f"unrelated receipt recovery failed: {resp}")
+            receipts_after = json.loads(receipts_path.read_text())
+            scopes = [e["scope"] for e in receipts_after["entries"]]
+            require("unrelated|scope" in scopes and m["receipt_scope"] in scopes, f"receipt scopes mismatch: {scopes}")
+            preserved = [e for e in receipts_after["entries"] if e["scope"] == "unrelated|scope"][0]
+            require(preserved == unrelated_entry, "unrelated receipt was modified")
+            require(len(history_state(project_r)["history"]) == 1, "unrelated receipt recovery duplicated history")
+        finally:
+            shutil.rmtree(ws_r, ignore_errors=True)
+
+        ws_bad, project_bad = clone_workspace(template_ws, template_project, "m431-preflight-badreceipt-")
+        try:
+            m = read_manifest_json(project_bad)
+            receipts_path = project_bad / ".boba/txn/receipts.json"
+            conflicting_entry = {
+                "scope": m["receipt_scope"], "transaction_id": "txn-unrelated", "kind": m["kind"],
+                "request_hash": m["request_hash"], "response": m["response"],
+            }
+            receipts_path.write_text(json.dumps({"format": "boba.receipts.v1", "entries": [conflicting_entry]}, indent=2, sort_keys=True) + "\n")
+            assert_preflight_conflict_repeatable(project_bad, "unrelated_same_scope_receipt")
+        finally:
+            shutil.rmtree(ws_bad, ignore_errors=True)
+    finally:
+        shutil.rmtree(template_ws, ignore_errors=True)
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_workshop_atomic_story()
@@ -1870,6 +2171,7 @@ def main():
     case_retries_conflicts_and_stale_inputs()
     case_undo_redo_history_and_external_edits()
     case_mixed_history_chronology_and_legacy()
+    case_journal_preflight_before_recovery_writes()
     case_reader_race_crash_recovery_and_io_failures()
     print("m43 transaction cases OK")
     return 0
