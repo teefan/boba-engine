@@ -417,3 +417,43 @@ function test_address_encoding_injective_and_defaults() -> void:
     let layer = unsafe: read(l0p)
     expect_eq(layer.kind.as_str(), "default")
     expect(not layer.explicit)
+
+
+@[test]
+function test_base_inherited_parents_and_inline_scene_mutual_exclusion() -> void:
+    var registry = load_registry()
+    defer: registry.release()
+    var cat = composition.SceneCatalog.create()
+    defer: cat.release()
+    expect(add_doc(ref_of(cat), "{\"format\":\"boba.scene.v2\",\"id\":\"scene.leaf\",\"nodes\":[{\"id\":\"leafroot\",\"parent\":null,\"name\":\"L\",\"enabled\":true,\"components\":[]}],\"instances\":[],\"overrides\":[]}", ptr_of(registry)), "leaf add")
+    expect(add_doc(ref_of(cat), "{\"format\":\"boba.scene.v2\",\"id\":\"scene.base\",\"nodes\":[{\"id\":\"root\",\"parent\":null,\"name\":\"Root\",\"enabled\":true,\"components\":[]}],\"instances\":[],\"overrides\":[]}", ptr_of(registry)), "base add")
+    expect(add_doc(ref_of(cat), "{\"format\":\"boba.scene.v2\",\"id\":\"scene.derived\",\"base\":\"scene.base\",\"nodes\":[{\"id\":\"child\",\"parent\":\"root\",\"name\":\"Child\",\"enabled\":true,\"components\":[]}],\"instances\":[{\"id\":\"inst\",\"scene\":\"scene.leaf\",\"parent\":\"root\"}],\"overrides\":[]}", ptr_of(registry)), "derived add")
+    var resolved = composition.resolve_scene_catalog(ptr_of(cat), "scene.derived", ptr_of(registry)) else as failure:
+        expect(false, failure.message.as_str())
+        failure.release()
+        return
+    defer: resolved.release()
+    expect_eq(resolved.scene.nodes.len(), 3)
+    var child_parent = node_parent_of(resolved.scene, "child")
+    defer: child_parent.release()
+    expect_eq(child_parent.as_str(), "root")
+    var leaf_flat = resolved.find_flat_node_id(array[str, 1]("inst").as_span(), "leafroot") else:
+        expect(false, "leaf instance node missing")
+        return
+    defer: leaf_flat.release()
+    var leaf_parent = node_parent_of(resolved.scene, leaf_flat.as_str())
+    defer: leaf_parent.release()
+    expect_eq(leaf_parent.as_str(), "root")
+    # Instance with both scene and inline is rejected.
+    var bad_text = "{\"format\":\"boba.scene.v2\",\"id\":\"scene.bad\",\"nodes\":[],\"instances\":[{\"id\":\"x\",\"scene\":\"scene.leaf\",\"inline\":{\"nodes\":[],\"instances\":[],\"overrides\":[]}}],\"overrides\":[]}"
+    var bad_root = json.parse_json(bad_text) else as error:
+        expect(false, "bad inline json parse failed")
+        return
+    defer: bad_root.release()
+    match composition.parse_scene_document_authored(ptr_of(bad_root), ptr_of(registry)):
+        Result.success as payload:
+            payload.value.release()
+            expect(false, "scene-plus-inline instance accepted")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_DOCUMENT_FIELD")
+            failure.error.release()

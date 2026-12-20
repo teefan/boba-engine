@@ -1,6 +1,6 @@
 {
   "adapter_module": "orchard.generated_adapter",
-  "adapter_sha256": "66931b56e4898519c87ec6adaa05add127383f65f5464fb179eef744579e9e97",
+  "adapter_sha256": "b2021574008f857f750e1855994c9291d5beaaf372e5910b215aec93509e8503",
   "analysis_entry": "src/orchard/schema.mt",
   "analysis_sha256": "30e991b1f635263c1183f532374e963b0fff8b208cf800f41180edfd66f2af9d",
   "compiler_commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
@@ -14,10 +14,10 @@
   "format": "boba.adapter-manifest.v1",
   "generated_adapter": "src/orchard/generated_adapter.mt",
   "generator_version": "1",
-  "implementation_fingerprint": "6cc844566ec8c043129b16058ad09b04e4c8726c42a5ff0ae5f44f4149f66f73",
+  "implementation_fingerprint": "f2811dda544259cfc9412ac9d2d3a8a689daf85cd75c2593dd9e2624096a54bb",
   "metadata_source": "legacy-mtc-parse",
   "project": "orchard",
-  "runner_fingerprint": "383a486954e3aa4366ca6bd1f00c87d50f319a3d99386de3f4b4128bea62c1ff",
+  "runner_fingerprint": "80fd165d8d5190754d2a4aafc3e435c16c09eaa6bb8cc5dc09404a9638fb39aa",
   "schema_fingerprint": "9d2dcf6be172ec3df1ed9b65c2eb2396b1515a940e1ea398adbeaa26ffe587d4",
   "schema_module": "orchard.schema",
   "target": "linux-x86_64"

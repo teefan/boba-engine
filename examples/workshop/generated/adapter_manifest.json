@@ -1,6 +1,6 @@
 {
   "adapter_module": "workshop.generated_adapter",
-  "adapter_sha256": "e38e97ea19e83f96eb5ba19abe5d6903e269a576d43fc6333fef57701271bcd3",
+  "adapter_sha256": "9a22e66048993b17a0d9a783e92ca1bdb7fee8f3a2eec1602a39c0e5d45295af",
   "analysis_entry": "src/workshop/schema.mt",
   "analysis_sha256": "1158d89623a15460ea338d3d9d951a219c1f12c32c721edc0f87745fc3a1158d",
   "compiler_commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
@@ -14,10 +14,10 @@
   "format": "boba.adapter-manifest.v1",
   "generated_adapter": "src/workshop/generated_adapter.mt",
   "generator_version": "1",
-  "implementation_fingerprint": "21c0e28e4c1027257d380065be835a6d339aab5713c2104d9f63980052488700",
+  "implementation_fingerprint": "2c37f243dd8e7bf4d01dd2ec80d93682d59f1860817c4f0497bc139cbcfe12c6",
   "metadata_source": "legacy-mtc-parse",
   "project": "workshop",
-  "runner_fingerprint": "62968f6cef7f2997293d37b4ea6ff716b889406eb5432c701d483657f2f6253f",
+  "runner_fingerprint": "c0120ebb058bb1b828567f9efd527dd72999cc0dceb513ee02f731413143e9e9",
   "schema_fingerprint": "74ba35b7fb82490222b663dbd7321f3238039b221ba1d6e99dc0de1542f8a829",
   "schema_module": "workshop.schema",
   "target": "linux-x86_64"

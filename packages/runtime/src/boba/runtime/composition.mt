@@ -691,7 +691,7 @@ function parse_authored_component(
                     message.append(field_id)
                     message.append("': ")
                     message.append(issue.message.as_str())
-                    issue.release()
+                    issue.message.release()
                     return Result[AuthoredComponent, errors.RuntimeError].failure(error = errors.RuntimeError(
                         code = issue_code,
                         message = message,
@@ -1323,6 +1323,10 @@ function release_string_vec_inline(path: ref[vec.Vec[string.String]]) -> void:
         unsafe: read(item).release()
         index += 1
     path.release()
+
+
+public function release_path_vec(path: ref[vec.Vec[string.String]]) -> void:
+    release_string_vec_inline(ref_of(path))
 
 
 function path_eq_vec_vec(left: vec.Vec[string.String], right: vec.Vec[string.String]) -> bool:
@@ -2165,7 +2169,7 @@ function apply_overrides(
                 message.append(ov.field.as_str())
                 message.append("': ")
                 message.append(issue.message.as_str())
-                issue.release()
+                issue.message.release()
                 decoded_value.release()
                 return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
                     code = issue_code,
@@ -2670,6 +2674,44 @@ extending ResolvedScene:
             index += 1
         return Option[ptr_uint].none()
 
+    public function find_meta_index_vec(path: vec.Vec[string.String], local_id: str) -> Option[ptr_uint]:
+        var index: ptr_uint = 0
+        while index < this.nodes_meta.len():
+            let mp = this.nodes_meta.get(index) else:
+                break
+            let item = unsafe: read(mp)
+            if path_eq_vec_vec(item.path, path) and item.local_id.as_str().equal(local_id):
+                return Option[ptr_uint].some(value = index)
+            index += 1
+        return Option[ptr_uint].none()
+
+    public function find_provenance_vec(
+        path: vec.Vec[string.String],
+        node: str,
+        component: str,
+        field: str,
+    ) -> Option[ptr[FieldProvenance]]:
+        var index: ptr_uint = 0
+        while index < this.provenance.len():
+            let pp = this.provenance.get(index) else:
+                break
+            let item = unsafe: read(pp)
+            if path_eq_vec_vec(item.path, path) and
+                item.node.as_str().equal(node) and
+                item.component.as_str().equal(component) and
+                item.field.as_str().equal(field):
+                return Option[ptr[FieldProvenance]].some(value = pp)
+            index += 1
+        return Option[ptr[FieldProvenance]].none()
+
+    public function find_flat_node_id_vec(path: vec.Vec[string.String], local_id: str) -> Option[string.String]:
+        let index_opt = this.find_meta_index_vec(path, local_id)
+        let index = index_opt else:
+            return Option[string.String].none()
+        let mp = this.nodes_meta.get(index) else:
+            return Option[string.String].none()
+        return Option[string.String].some(value = string.String.from_str(unsafe: read(mp).flat_id.as_str()))
+
     public function find_flat_node_id(path: span[str], local_id: str) -> Option[string.String]:
         let index_opt = this.find_meta_index(path, local_id)
         let index = index_opt else:
@@ -2709,6 +2751,23 @@ extending ResolvedScene:
         let item = this.provenance.get(index) else:
             return Option[ptr[FieldProvenance]].none()
         return Option[ptr[FieldProvenance]].some(value = item)
+
+    public editable function take_scene() -> scene_mod.SceneSpec:
+        var result = this.scene
+        this.scene = scene_mod.SceneSpec.create()
+        return result
+
+    public function find_world_node_vec(
+        world: ref[world_mod.World],
+        path: vec.Vec[string.String],
+        local_id: str,
+    ) -> Option[world_mod.NodeHandle]:
+        var flat_opt = this.find_flat_node_id_vec(path, local_id)
+        var flat_id = flat_opt else:
+            return Option[world_mod.NodeHandle].none()
+        let handle = world.find_node(flat_id.as_str())
+        flat_id.release()
+        return handle
 
     public editable function instantiate_into(world: ref[world_mod.World]) -> Result[bool, errors.RuntimeError]:
         return world.instantiate_scene(this.scene)
