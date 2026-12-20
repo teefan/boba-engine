@@ -1,0 +1,39 @@
+{
+  "actions": [
+    {
+      "action": "AdvanceTick"
+    }
+  ],
+  "assertions": {
+    "outcome": "disabled",
+    "turns": [
+      {
+        "accepted": false,
+        "code": "BOBA_STATION_DISABLED",
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": true,
+              "queue.remaining_ticks": 2
+            }
+          }
+        },
+        "turn": 0
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 0,
+    "actions": 1,
+    "rejected": 1,
+    "turns": 0
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.workshop_disabled",
+  "scene": "scene.workshop_disabled_active",
+  "seed": 0,
+  "tick_limit": 20
+}

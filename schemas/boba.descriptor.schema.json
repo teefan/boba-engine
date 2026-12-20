@@ -31,6 +31,12 @@
           "type": "string"
         },
         "inspection": {
+          "enum": [
+            "compiler-inspect",
+            "legacy-mtc-parse",
+            "fallback-descriptor",
+            "legacy-descriptor"
+          ],
           "type": "string"
         },
         "target": {

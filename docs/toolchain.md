@@ -1,52 +1,67 @@
 # Toolchain compatibility
 
-Recorded on 2026-12-20.
+Recorded on 2026-12-20 for M3.5.
 
 | Item | Tested value |
 |---|---|
-| Compiler binary | `/home/teefan/.local/opt/mtc/0.39.1/bin/mtc` (also `/home/teefan/.local/bin/mtc`) |
+| Compiler | `mtc 0.39.1` via `MTC_BIN` (default `$HOME/.local/opt/mtc/0.39.1/bin/mtc`) |
 | Compiler version | `mtc 0.39.1` |
 | Pinned compiler revision | `41d1498b3d67706bd47a5cc1692d0d108e7727cd` (`v0.39.1`) |
 | Compiler target | `linux-x86_64` |
 | Host | Linux 6.18.68-1-MANJARO x86_64, glibc 2.44 |
-| C compiler | `/usr/bin/gcc` — `cc (GCC) 16.2.1 20260810` |
+| C compiler | GCC 16.2.1 (`cc (GCC) 16.2.1 20260810`) |
 | Runtime libraries | OpenSSL/libcrypto, zlib, zstd, brotli (system packages) |
-| Compiler inspection surface | `mtc inspect` unavailable in 0.39.1; checked-in descriptor fallback active |
+| Memory diagnostics | Valgrind 3.25.1, `mtc test --sanitize` ASan/UBSan/LSan |
+| Compiler inspection surface | `mtc inspect` unavailable in 0.39.1; explicit legacy fixture modes active and reported blocked |
 
-`toolchain.env` pins `MT_LANG_VERSION=0.39.1` and the release commit
-`41d1498b3d67706bd47a5cc1692d0d108e7727cd`. CI checks out `teefan/mt-lang`
-at that exact revision and sets `MTC_BIN` to the verified vendored seed
-`vendor/bootstrap/linux-x86_64/mtc` (which reports `mtc 0.39.1`).
+`toolchain.env` pins `MT_LANG_VERSION=0.39.1`, `MT_LANG_COMMIT=41d1498b3d67706bd47a5cc1692d0d108e7727cd`,
+`MT_LANG_TARGET=linux-x86_64`, and exports them with `MTC_BIN`. CI checks out
+`teefan/mt-lang` at that exact revision and sets `MTC_BIN` to the verified
+vendored seed `vendor/bootstrap/linux-x86_64/mtc` (which reports `mtc 0.39.1`).
+No global include path into a compiler checkout is required; the compiler's
+standard library resolves automatically.
 
 ## Observed compiler surfaces
 
 - `mtc --help` lists commands including `check`, `build`, `run`, `test`,
   `format`, `lint`, `parse`, `lower`, `emit-c`, `debug`, `deps`, `lsp`, `dap`.
   There is no `inspect` command.
-- `mtc inspect examples/lantern/src/lantern/schema.mt --format json` does not
-  produce machine-readable metadata; the compiler prints its usage block and
-  exits nonzero.
-- `mtc check --format json` exists and emits a diagnostics document with
-  `"schema": "mtc.check.v1"` (`version`, `ok`, `files`, `summary`,
-  `diagnostics`). It does not emit declaration types, attributes,
-  documentation, or source spans for valid declarations.
-- `mtc debug PATH` prints human-readable tokens, AST, parse errors, facts, and
-  diagnostics. It includes attribute applications and line/column data for
-  inspection during compiler development, but it is not a stable versioned
-  wire format and is not parsed by Boba.
-- `mtc test` discovers `@[test]` functions, reports TAP-like text/JUnit, and
-  supports `--locked`, `--timeout`, `--sanitize`, and `--jobs`.
+- `mtc inspect PATH --format json` prints the usage block and exits nonzero.
+- `mtc check --format json` emits diagnostics (`mtc.check.v1`), not declaration
+  metadata/attributes/documentation.
+- `mtc debug PATH` prints human-readable tokens, AST, facts, and diagnostics.
+- `mtc parse PATH` prints AST text including declarations/attributes, but not
+  documentation comments or source spans. It is used only by the explicitly
+  enabled `legacy-mtc-parse` fixture mode; see `compiler_integration.md`.
+- `mtc test` discovers `@[test]` functions, supports `--timeout`, `--sanitize`,
+  `--jobs`, `--format`, and package resolution.
+
+## Package dependencies and lock files
+
+Packages declare relative path dependencies in `package.toml`/`package.lock`
+workflow. In `mtc 0.39.1`, `mtc deps lock` renders absolute `source_path`,
+`manifest_path`, and `source_root` values into `package.lock`; a checked-in
+lock file therefore points at one developer machine and `--locked` would load
+that absolute path rather than an isolated checkout. Boba therefore does not
+commit `package.lock` files (`package.lock` is ignored by git) and builds/tests
+use relative path dependencies from `package.toml` directly. On a machine that
+wants a local lock, `mtc deps lock <package>` can still be run, but it is
+per-checkout. Reproducibility relies on the pinned compiler revision, relative
+path manifests, and the repository revision. If a future compiler supports
+portable lock paths, checked-in locks can be reintroduced.
 
 ## Compatibility matrix
 
 | Platform | Compiler | Status | Notes |
 |---|---|---|---|
-| Linux x86_64 | 0.39.1 (41d1498b) | verified | CLI, runtime/dev tests, Lantern and Orchard runners, demo transcript |
-| Linux x86_64 | 0.39.1 | P0 live inspection blocked | no `mtc inspect`; descriptor fallback documented in `compiler_integration.md` |
+| Linux x86_64 | 0.39.1 (41d1498b) | verified | CLI, runtime/dev tests, Lantern/Orchard/Workshop runners, demo transcript, sanitizer and Valgrind checks |
+| Linux x86_64 | 0.39.1 | live inspection blocked | no `mtc inspect`; explicit `legacy-mtc-parse` / `legacy-descriptor` fixture modes documented in `compiler_integration.md` |
 | Windows | any | untested | not claimed |
 | wasm/browser | any | untested | not claimed |
 
-Package dependency resolution uses path dependencies and checked-in
-`package.lock` files; no include path into a compiler checkout is required.
-The compiler's standard library (`std.*`) is resolved automatically by the
-pinned `mtc` binary.
+## Build requirements
+
+Linux x86_64, a C compiler (`cc`), Python 3, Valgrind (for
+`tools/memory_check.sh`), and the pinned Milk Tea compiler or a compatible
+`MTC_BIN`. The CI workflow installs `build-essential`, `libssl-dev`,
+`zlib1g-dev`, `libzstd-dev`, `libbrotli-dev`, `python3`, and `valgrind`.

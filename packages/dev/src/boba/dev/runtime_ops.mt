@@ -362,7 +362,7 @@ public function handle_scenario_run(
     defer: scenario_id.release()
     var scenarios = scenario_mod.load_scenarios(ref_of(project)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-    defer: scenarios.release()
+    defer: scenario_mod.release_loaded_scenarios(ref_of(scenarios))
     let scenario_index = scenario_mod.find_loaded_scenario(scenarios, scenario_id.as_str()) else:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_MISSING_TARGET", "scenario not found")
     let loaded_scenario_ptr = scenarios.get(scenario_index) else:
@@ -453,7 +453,7 @@ function report_is_stale(project: ref[project_mod.Project], report: ptr[json.Jso
         var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
             failure.release()
             return true
-        defer: scenes.release()
+        defer: project_mod.release_loaded_scenes(ref_of(scenes))
         let index = project_mod.find_loaded_scene(scenes, scene) else:
             return true
         let loaded_ptr = scenes.get(index) else:

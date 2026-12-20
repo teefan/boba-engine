@@ -49,9 +49,11 @@
   and 65,536 scene nodes; request envelopes remain capped at 4 MiB.
 - One compiler reader (`compiler_reader.mt`) isolates the proposed
   `mtc.inspect` wire format and rejects unsupported major versions. Because
-  `mtc 0.39.1` has no completed inspection command, projects use a checked-in
-  `boba.descriptor.v1` descriptor and report compiler integration blocked.
-  No compiler source changes are made in this repository.
+  `mtc 0.39.1` has no completed inspection command, M3.5 projects declare an
+  explicit `metadata_source` (`compiler-inspect`, `legacy-mtc-parse`, or
+  `legacy-descriptor`); examples use `legacy-mtc-parse` fixture discovery and
+  report compiler integration blocked. No compiler source changes are made in
+  this repository.
 - Compatibility is split into `schema_fingerprint` (save/ID/kind/constraint
   compatibility) and `runner_fingerprint` (typed binding names, generator,
   compiler, target, dependency versions). Display-only metadata and source
@@ -94,3 +96,64 @@
   runner/scenario fingerprints; edits make prior evidence stale.
 - `boba request` is the canonical public interface; convenience commands
   translate friendly flags into the same operation handlers.
+
+## M3.5 hardening decisions
+
+- **Explicit metadata modes, no silent fallback.** `boba.project.json` requires
+  `metadata_source`. `compiler-inspect` is the only live path and fails hard
+  with `BOBA_COMPILER_INSPECT_UNAVAILABLE` when `mtc inspect` is absent;
+  `legacy-mtc-parse` and `legacy-descriptor` are explicitly marked fixture
+  modes in discovery/check output. `legacy-mtc-parse` uses real `mtc parse`
+  AST text, including local module recursion, and overlays checked-in
+  documentation/source spans when present. It is not claimed as live compiler
+  inspection.
+- **Single source of truth in fixture mode.** Annotated Milk Tea declarations
+  (component/field/action attributes, types, ranges, defaults, editability,
+  units) drive descriptor generation in `legacy-mtc-parse`; developers do not
+  hand-edit descriptor JSON for schema renames or metadata changes. Stable ID
+  changes without migrations fail with `BOBA_STABLE_ID_CHANGED`.
+- **Provenance and staleness.** Descriptors, generated adapters, and manifests
+  include compiler version/commit/target, metadata source, analysis entry and
+  SHA-256, descriptor SHA-256, schema/runner/dependency fingerprints, and
+  generator version. Project loading and runner invocation reject stale or
+  mismatched output rather than silently accepting checked-in metadata.
+- **Clean bootstrap order.** The generic CLI builds without generated game
+  modules. `boba generate` then produces descriptors/adapters/manifests, and
+  game-specific runners build last. Missing generated files are recreated;
+  repeated generation is byte-identical.
+- **Portable dependencies instead of absolute lock files.** `mtc 0.39.1`
+  renders absolute checkout paths into `package.lock`; checked-in locks broke
+  isolated copies and `--locked` loaded foreign absolute roots. Boba ignores
+  generated `package.lock` files and resolves relative path dependencies from
+  `package.toml`. Reproducibility relies on the pinned compiler/repository
+  revision; portable locks can return when supported by the compiler.
+- **Runtime lifecycle and deferral semantics.** Disable/enable hooks fire only
+  on actual effective-state transitions (including reparenting); pending
+  destruction marks the entire subtree before callbacks; destroy callbacks
+  cannot recursively double-destroy; rows/pointers are reacquired after
+  callbacks. During a query, spawn, destroy, component add/remove, transform
+  changes, and field sets are ordered and flushed at the documented boundary;
+  flush is a no-op inside a query. `World.update_behavior` visits enabled live
+  nodes in stable ID order and flushes deferred work.
+- **Pointer/ownership costs.** Reentrant hook safety and failed-load rollback
+  were made explicit. Owning `text` fields are cloned/released across storage
+  and snapshots; scene/snapshot loaders and draft diff use ID maps to avoid
+  O(n²) scans. `World.node_ids` maintains a borrowed-key index updated on
+  spawn/destroy/instantiate/restore/discard.
+- **History and durability validation.** State history must form a contiguous
+  revision chain from `r1` matching the current revision; corruption fails
+  with `BOBA_HISTORY_CORRUPT` (exit 3). Publication writes the atomic recovery
+  record before the temp file, then temp → rename → state → draft removal →
+  recovery clear, with crash injection at all five boundaries. Atomicity
+  assumes local POSIX same-filesystem rename and `fsync`; advisory `flock`
+  serializes cooperating writers.
+- **Memory and performance verification.** All in-language suites run under
+  ASan/UBSan/LeakSanitizer; `tools/memory_check.sh` runs Valgrind Memcheck and
+  a warm-up/tail RSS stress probe. `tools/benchmark.py` records median/worst
+  1k/10k sparse workloads and peak RSS with hardware, compiler, and sample
+  counts. Measurements are debug-profile informational baselines, not CI
+  thresholds.
+- **Third fixture independence.** Workshop was added without adding any
+  Workshop-specific logic to the generic CLI, runtime, dev kernel, schema
+  reader, or adapter generator; it is discovered, edited, simulated,
+  snapshotted, replayed, and committed through the existing public protocol.

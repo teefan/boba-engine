@@ -13,7 +13,7 @@
   ],
   "compiler": {
     "commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
-    "inspection": "fallback-descriptor",
+    "inspection": "legacy-mtc-parse",
     "target": "linux-x86_64",
     "version": "0.39.1"
   },
@@ -37,9 +37,9 @@
           "source": {
             "column": 5,
             "doc": "Current hit points.",
-            "end_column": 17,
-            "end_line": 13,
-            "line": 13,
+            "end_column": 11,
+            "end_line": 19,
+            "line": 19,
             "path": "src/lantern/schema.mt"
           },
           "transient": false,
@@ -60,9 +60,9 @@
           "source": {
             "column": 5,
             "doc": "Maximum hit points.",
-            "end_column": 17,
-            "end_line": 17,
-            "line": 17,
+            "end_column": 11,
+            "end_line": 25,
+            "line": 25,
             "path": "src/lantern/schema.mt"
           },
           "transient": false,
@@ -75,9 +75,9 @@
       "source": {
         "column": 15,
         "doc": "Health component used by the encounter.",
-        "end_column": 18,
-        "end_line": 17,
-        "line": 9,
+        "end_column": 20,
+        "end_line": 13,
+        "line": 13,
         "path": "src/lantern/schema.mt"
       },
       "version": 1
@@ -99,9 +99,9 @@
           "source": {
             "column": 5,
             "doc": "Whether Heavy Strike is still available.",
-            "end_column": 33,
-            "end_line": 24,
-            "line": 24,
+            "end_column": 26,
+            "end_line": 34,
+            "line": 34,
             "path": "src/lantern/schema.mt"
           },
           "transient": false
@@ -113,9 +113,9 @@
       "source": {
         "column": 15,
         "doc": "Encounter-wide state owned by the example game.",
-        "end_column": 33,
-        "end_line": 24,
-        "line": 21,
+        "end_column": 23,
+        "end_line": 29,
+        "line": 29,
         "path": "src/lantern/schema.mt"
       },
       "version": 1

@@ -1,10 +1,12 @@
 # Compiler integration status (P0)
 
-## Result: blocked, fallback active
+## Result: live inspection blocked; explicit legacy fixture modes active
 
 The architecture plan proposes `mtc inspect <path> --format json` as the P0
-inspection surface. The tested compiler revision, `0.39.1` at
-`41d1498b3d67706bd47a5cc1692d0d108e7727cd`, has no `inspect` command.
+inspection surface. The tested compiler revision, `mtc 0.39.1` at
+`41d1498b3d67706bd47a5cc1692d0d108e7727cd`, has no `inspect` command. The
+updated local checkout examined during M3.5 (`mt-lang` `main` at `06083e8e`)
+also has no inspection command.
 
 Minimal reproducer:
 
@@ -14,64 +16,135 @@ mtc inspect examples/lantern/src/lantern/schema.mt --format json
 ```
 
 The first command finds nothing; the second prints the compiler usage block
-and exits nonzero. `mtc check --format json` only reports diagnostics
-(`mtc.check.v1`) and `mtc debug` is a human-oriented token/AST/fact dump. No
-machine-readable checked type metadata, documentation, resolved attribute
-arguments, stable IDs, and source spans are available from a completed
-inspection command in this compiler revision.
+and exits nonzero. `mtc check --format json` reports diagnostics only
+(`mtc.check.v1`). `mtc debug` is a human-oriented token/AST/fact dump.
+`mtc parse` prints AST text but does not include documentation comments or
+precise source positions. There is no completed machine-readable source of
+checked declaration types, original documentation, resolved attributes,
+stable user IDs, and source spans in this compiler revision.
 
-The compiler source tree was not modified. A future P0 change belongs in a
-separate `mt-lang` change request; this repository isolates the proposed wire
-format in `packages/dev/src/boba/dev/compiler_reader.mt`.
+The compiler source tree was not modified. `packages/dev/src/boba/dev/compiler_reader.mt`
+remains the only compiler-metadata isolation point.
 
-## What is implemented
+## Explicit metadata modes
 
-- `boba.dev.compiler_reader` is the only compiler-inspection reader.
-  `parse_inspect_wire` accepts only a JSON object whose `schema` is
-  `mtc.inspect.v1` and whose `components` member is an array. Other major
-  versions fail with `BOBA_COMPILER_SCHEMA_UNSUPPORTED` and an actionable
-  message.
-- `probe_compiler_inspect` runs the proposed command and reports
-  `blocked`/`available`; `project.check` exposes this result.
-- When inspection is unavailable, projects load a checked-in
-  `boba.descriptor.v1` document (for example
-  `examples/lantern/schemas/lantern.descriptor.json`). The descriptor carries
-  the fixture's checked type metadata, documentation comments, attribute
-  values, stable schema/field IDs, source paths/lines/columns, and exact
-  integers.
-- Both examples keep an annotated Milk Tea schema module
-  (`examples/lantern/src/lantern/schema.mt` and
-  `examples/orchard/src/orchard/schema.mt`) using real user-defined
-  attributes (`attribute[struct]`, `attribute[field]`, field/range
-  attributes). The descriptor mirrors those declarations so a future
-  `inspect` reader can replace the fallback without changing the runtime,
-  CLI protocol, or generated adapter interface.
-- Discovery and editing never execute game code. The demo hides the Lantern
-  runner binary before running `project.summary` and `schema.describe`.
+Every `boba.project.json` must declare `metadata_source`:
 
-## Wire reader contract
+| Mode | Behavior |
+|---|---|
+| `compiler-inspect` | Runs `mtc inspect <analysis_entry> --format json`, accepts only `mtc.inspect.v1`, converts compiler declarations + attributes into `boba.descriptor.v1`, and rejects stale/mismatched descriptors. If `mtc inspect` is unavailable or fails, project load fails with `BOBA_COMPILER_INSPECT_UNAVAILABLE`; there is **no silent fallback**. |
+| `legacy-mtc-parse` | Explicit 0.39.1 fixture compatibility mode. Runs the real `mtc parse` command on the analysis entry and recursively on local imported modules, parses struct/field/type/attribute/action declarations, and builds a descriptor. Existing descriptors provide fallback documentation/source spans only; discovered names, stable IDs, types, constraints, defaults, flags, and actions are authoritative. Stale descriptors are rejected with `BOBA_STALE_DESCRIPTOR`; stable-ID changes without migration are rejected with `BOBA_STABLE_ID_CHANGED`. Reported as `inspection_blocked: true`, `legacy_fixture_mode: true`. |
+| `legacy-descriptor` | Explicit checked-in descriptor fixture mode for minimal tests. Requires a `fallback-descriptor` descriptor and reports the same legacy/blocked status. |
 
-`parse_inspect_wire` currently expects:
+Discovery (`project.summary`, `project.check`) reports the active mode,
+legacy-fixture flag, inspection-blocked flag, analysis entry/SHA-256, and
+descriptor path/SHA-256. `project.check` reports `live_compiler_integration:
+false` for legacy modes. `compiler-inspect` is implemented and unit-tested
+against the proposed wire shape, but cannot be marked verified until a real
+compiler provides the command.
+
+## Proposed `mtc.inspect.v1` reader contract (unverified against compiler)
+
+Only `parse_inspect_wire` and conversion in `compiler_reader.mt` consume this
+shape. It is deliberately generic: the compiler reports declarations and
+resolved attributes; Boba interprets Boba-specific attribute names and values.
 
 ```json
 {
   "schema": "mtc.inspect.v1",
-  "components": []
+  "compiler": {"version": "0.39.1", "commit": "...", "target": "linux-x86_64"},
+  "components": [
+    {
+      "name": "Health",
+      "doc": "Health component.",
+      "source": {"path": "src/lantern/schema.mt", "line": 13, "column": 15},
+      "attributes": [
+        {"name": "boba_component", "arguments": {"id": "demo.health", "description": "..."}}
+      ],
+      "fields": [
+        {
+          "name": "current",
+          "kind": "integer",
+          "doc": "Current hit points.",
+          "attributes": [
+            {"name": "boba_field", "arguments": {"id": "hp.current", "label": "Current HP", "description": "...", "units": "hp"}},
+            {"name": "boba_range", "arguments": {"min": 0, "max": 100}},
+            {"name": "boba_default_int", "arguments": {"value": 50}}
+          ]
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {"name": "action_strike", "attributes": [{"name": "boba_action", "arguments": {"id": "strike", "label": "Strike"}}]}
+  ]
 }
 ```
 
-Only the major version gate and top-level shape are fixed in this revision.
-When `mtc inspect` lands, its v1 producer/reader mapping should be confined to
-`compiler_reader.mt`; the canonical `boba.descriptor.v1` remains the
-cross-client contract and compatibility fingerprints remain derived from the
-canonical descriptor.
+Supported Boba attributes interpreted by the converter:
+
+- Component: `boba_component(id, description?, label?, version?, custom_validation?)`
+- Field: `boba_field(id, label?, description?, units?)`, `boba_range(min, max)`,
+  `boba_editable(enabled)`, `boba_default_int(value)`,
+  `boba_default_bool(value)`, `boba_default_text(value)`
+- Function/action: `boba_action(id, label?, description?)`
+
+Unknown arguments to these attributes, missing required arguments, wrong value
+types, duplicate component/field/action IDs, invalid ranges, incompatible
+field kinds, and incompatible defaults are rejected at conversion/descriptor
+validation time.
+
+## Legacy `mtc parse` limitations
+
+The `legacy-mtc-parse` mode is explicitly a fixture-compatible fallback, not a
+claim of live compiler inspection:
+
+- It parses the compiler's human-oriented AST text, which is not a versioned
+  machine format.
+- Document comments are not present in `mtc parse` output; when a checked-in
+  descriptor exists its `source.doc` and line/column metadata are preserved.
+  If a descriptor is absent in a clean checkout, regenerated descriptors carry
+  schema semantics but no documentation comments and only path/zero positions.
+- Local module traversal is a conservative import scan for local module files;
+  standard-library and Boba dependency imports are skipped.
+- Primitive types used by the fixtures are mapped (`int` → integer, `bool` →
+  boolean, `float`/`double` → float, `string.String`/`str` → text); enum
+  definitions and arbitrary future attributes require the live inspect
+  surface or a fixture-mode extension.
+- The source file itself is never regex-parsed for declarations; the compiler
+  `parse` command is the source of declaration/attribute tokens.
+
+## Provenance and staleness
+
+Generated artifacts carry full provenance:
+
+- Descriptor: `compiler.{version,commit,target,inspection}`, project ID,
+  generator version, component/field IDs and metadata.
+- Adapter source: generated schema/runner fingerprints, metadata source,
+  analysis entry/SHA-256, descriptor SHA-256, compiler version/commit/target,
+  generator version.
+- Manifest: all of the above plus dependencies fingerprint, adapter SHA-256,
+  and schema/runner fingerprints.
+
+`boba` project loading rejects a descriptor that does not match the current
+authoritative source in non-legacy-descriptor modes (`BOBA_STALE_DESCRIPTOR`).
+Runner invocation verifies adapter manifest schema/runner/provenance hashes,
+adapter file hash, and runner build identity/schema fingerprint.
 
 ## Rename with durable IDs
 
-The descriptor binds Milk Tea field names to stable IDs. The integration demo
-renames `Health.current` to `Health.hp` while keeping `id = "hp.current"`,
-updates the game source references and the checked-in descriptor binding,
-regenerates the adapter, rebuilds the trusted runner, and reloads the
-original scene document with its value preserved (`75`) and `scenario.edited`
-passing. Changing the stable ID to `hp.cur` without a migration is rejected
-visibly with `BOBA_UNKNOWN_FIELD`.
+`legacy-mtc-parse` discovers field bindings from annotated Milk Tea source
+without editing descriptor JSON. The M3.5 demonstration:
+
+1. Starts with a committed `Health.current` value of `75` (stable ID `hp.current`).
+2. Renames the Milk Tea declaration `current` → `hp` while retaining `@[boba_field(id = "hp.current")]`.
+3. Updates ordinary Milk Tea source references; leaves `schemas/lantern.descriptor.json` untouched by the test.
+4. Runs `boba generate`; automatic discovery regenerates the descriptor (binding `name = "hp"`, stable ID unchanged), adapter, and manifest.
+5. Rebuilds the game runner; the original authored document still loads `hp.current = 75` and `scenario.edited` passes.
+6. A negative test changes the attribute stable ID to `hp.cur` without a migration; generation/project load fails with `BOBA_STABLE_ID_CHANGED` and leaves the descriptor unchanged.
+
+Automated coverage for these flows and additional discovery cases (add/remove
+field, constraint change, documentation change, field reorder, component in
+another module, duplicate IDs, incompatible type, invalid attribute arguments)
+is in `tools/m35_discovery_test.py`, `tools/m35_clean_bootstrap_test.py`,
+`tools/demo.py`, and `packages/dev/tests/compiler_reader_test.mt`.

@@ -31,6 +31,14 @@
     "id": {
       "type": "string"
     },
+    "metadata_source": {
+      "enum": [
+        "compiler-inspect",
+        "legacy-mtc-parse",
+        "legacy-descriptor"
+      ],
+      "type": "string"
+    },
     "name": {
       "type": "string"
     },
@@ -62,16 +70,17 @@
     }
   },
   "required": [
+    "adapter_module",
+    "analysis_entry",
+    "content_roots",
+    "descriptor",
     "format",
     "id",
+    "metadata_source",
     "name",
-    "descriptor",
-    "analysis_entry",
+    "runner",
     "schema_module",
-    "adapter_module",
-    "content_roots",
-    "startup_scene",
-    "runner"
+    "startup_scene"
   ],
   "title": "Boba project manifest",
   "type": "object"

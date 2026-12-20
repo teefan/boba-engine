@@ -26,6 +26,7 @@ public struct Project:
     analysis_entry: string.String
     schema_module: string.String
     adapter_module: string.String
+    metadata_source: string.String
     content_roots: vec.Vec[string.String]
     startup_scene: string.String
     runner_binary: string.String
@@ -34,6 +35,8 @@ public struct Project:
     dependencies: vec.Vec[string.String]
     deps_fingerprint: string.String
     schema_fingerprint: string.String
+    analysis_sha256: string.String
+    descriptor_sha256: string.String
     runner_fingerprint: string.String
     descriptor_root: json.JsonValue
     schema: schema_mod.SchemaRegistry
@@ -69,6 +72,26 @@ extending LoadedScene:
         this.document.release()
 
 
+public function release_content_files(files: ref[vec.Vec[ContentFile]]) -> void:
+    var index: ptr_uint = 0
+    while index < files.len():
+        let item = files.get(index) else:
+            break
+        unsafe: read(item).release()
+        index += 1
+    files.release()
+
+
+public function release_loaded_scenes(scenes: ref[vec.Vec[LoadedScene]]) -> void:
+    var index: ptr_uint = 0
+    while index < scenes.len():
+        let item = scenes.get(index) else:
+            break
+        unsafe: read(item).release()
+        index += 1
+    scenes.release()
+
+
 extending Project:
     public editable function release() -> void:
         this.root.release()
@@ -78,6 +101,7 @@ extending Project:
         this.analysis_entry.release()
         this.schema_module.release()
         this.adapter_module.release()
+        this.metadata_source.release()
         var index: ptr_uint = 0
         while index < this.content_roots.len():
             let item = this.content_roots.get(index) else:
@@ -98,6 +122,8 @@ extending Project:
         this.dependencies.release()
         this.deps_fingerprint.release()
         this.schema_fingerprint.release()
+        this.analysis_sha256.release()
+        this.descriptor_sha256.release()
         this.runner_fingerprint.release()
         this.descriptor_root.release()
         this.schema.release()
@@ -272,7 +298,10 @@ function compute_deps_fingerprint(dependencies: vec.Vec[string.String]) -> strin
     return io_util.sha256_text(combined.as_str())
 
 
-public function load_project(raw_root: str) -> Result[Project, errors.RuntimeError]:
+function load_project_internal(
+    raw_root: str,
+    allow_descriptor_refresh: bool,
+) -> Result[Project, errors.RuntimeError]:
     var canonical_root = fs.canonicalize(raw_root) else as failure:
         var message = string.String.create()
         message.append("cannot resolve project root: ")
@@ -305,9 +334,9 @@ public function load_project(raw_root: str) -> Result[Project, errors.RuntimeErr
             message = failure.message,
         ))
     defer: config_root.release()
-    let top_keys = array[str, 11](
+    let top_keys = array[str, 12](
         "format", "id", "name", "descriptor", "analysis_entry",
-        "schema_module", "adapter_module", "content_roots", "startup_scene",
+        "schema_module", "adapter_module", "metadata_source", "content_roots", "startup_scene",
         "dependencies", "runner",
     )
     match doc_util.check_allowed_keys(ptr_of(config_root), top_keys.as_span(), "boba.project.json"):
@@ -334,6 +363,7 @@ public function load_project(raw_root: str) -> Result[Project, errors.RuntimeErr
         analysis_entry = try doc_util.req_string(ptr_of(config_root), "analysis_entry", "boba.project.json"),
         schema_module = try doc_util.req_string(ptr_of(config_root), "schema_module", "boba.project.json"),
         adapter_module = try doc_util.req_string(ptr_of(config_root), "adapter_module", "boba.project.json"),
+        metadata_source = try doc_util.req_string(ptr_of(config_root), "metadata_source", "boba.project.json"),
         content_roots = try parse_string_array(ptr_of(config_root), "content_roots", true),
         startup_scene = try doc_util.req_string(ptr_of(config_root), "startup_scene", "boba.project.json"),
         runner_binary = string.String.create(),
@@ -342,6 +372,8 @@ public function load_project(raw_root: str) -> Result[Project, errors.RuntimeErr
         dependencies = try parse_string_array(ptr_of(config_root), "dependencies", false),
         deps_fingerprint = string.String.create(),
         schema_fingerprint = string.String.create(),
+        analysis_sha256 = string.String.create(),
+        descriptor_sha256 = string.String.create(),
         runner_fingerprint = string.String.create(),
         descriptor_root = json.make_null(),
         schema = schema_mod.SchemaRegistry.create(),
@@ -392,29 +424,170 @@ public function load_project(raw_root: str) -> Result[Project, errors.RuntimeErr
             return Result[Project, errors.RuntimeError].failure(error = failure)
         checked.release()
         path_index += 1
-    var descriptor_path = try resolve_existing_path(project.root.as_str(), project.descriptor_rel.as_str())
-    defer: descriptor_path.release()
-    var descriptor_root = try compiler_reader.load_descriptor_file(descriptor_path.as_str())
-    var descriptor_parsed = schema_mod.parse_descriptor(ptr_of(descriptor_root)) else as failure:
+    var descriptor_abs = string.String.create()
+    defer: descriptor_abs.release()
+    var descriptor_exists = false
+    var descriptor_path_try = resolve_existing_path(project.root.as_str(), project.descriptor_rel.as_str())
+    match descriptor_path_try:
+        Result.success as payload:
+            descriptor_abs = payload.value
+            descriptor_exists = true
+        Result.failure as failure:
+            failure.error.release()
+    var metadata_legacy = false
+    var metadata_parse = false
+    var metadata_inspect = false
+    if project.metadata_source.as_str().equal("legacy-descriptor"):
+        metadata_legacy = true
+    else if project.metadata_source.as_str().equal("legacy-mtc-parse"):
+        metadata_parse = true
+    else if project.metadata_source.as_str().equal("compiler-inspect"):
+        metadata_inspect = true
+    else:
+        var message = string.String.create()
+        message.append("unsupported metadata_source '")
+        message.append(project.metadata_source.as_str())
+        message.append("' (expected compiler-inspect, legacy-mtc-parse, or legacy-descriptor)")
+        return doc_util.fail[Project]("BOBA_METADATA_SOURCE", message.as_str())
+    var analysis_abs = string.String.create()
+    defer: analysis_abs.release()
+    var analysis_exists = false
+    match resolve_existing_path(project.root.as_str(), project.analysis_entry.as_str()):
+        Result.success as payload:
+            analysis_abs = payload.value
+            analysis_exists = true
+        Result.failure as failure:
+            failure.error.release()
+    if (metadata_parse or metadata_inspect) and not analysis_exists:
+        return doc_util.fail[Project]("BOBA_MISSING_FILE", "analysis_entry file does not exist")
+    var base_root = json.make_null()
+    defer: base_root.release()
+    var base_exists = false
+    if descriptor_exists:
+        var loaded_base = try compiler_reader.load_descriptor_file(descriptor_abs.as_str())
+        base_root.release()
+        base_root = loaded_base
+        base_exists = true
+    var generated_root = json.make_null()
+    defer: generated_root.release()
+    var schema_inspection = string.String.create()
+    defer: schema_inspection.release()
+    if metadata_legacy:
+        if not base_exists:
+            return doc_util.fail[Project]("BOBA_MISSING_FILE", "legacy-descriptor mode requires the checked-in descriptor file")
+        generated_root.release()
+        generated_root = base_root.clone()
+        schema_inspection.append("fallback-descriptor")
+    else if metadata_parse:
+        var declarations = try compiler_reader.load_legacy_declarations(
+            project.root.as_str(),
+            project.analysis_entry.as_str(),
+            project.schema_module.as_str(),
+        )
+        defer: declarations.release()
+        var generated_opt: Result[json.JsonValue, errors.RuntimeError]
+        if base_exists:
+            generated_opt = compiler_reader.descriptor_from_declarations(
+                ptr_of(declarations),
+                project.id.as_str(),
+                "legacy-mtc-parse",
+                ptr_of(base_root),
+                project.analysis_entry.as_str(),
+            )
+        else:
+            generated_opt = compiler_reader.descriptor_from_declarations(
+                ptr_of(declarations),
+                project.id.as_str(),
+                "legacy-mtc-parse",
+                null,
+                project.analysis_entry.as_str(),
+            )
+        var generated_value = generated_opt else as failure:
+            return Result[Project, errors.RuntimeError].failure(error = failure)
+        generated_root.release()
+        generated_root = generated_value
+        if base_exists and not allow_descriptor_refresh:
+            var base_text = json.render_json(unsafe: read(ptr_of(base_root)))
+            defer: base_text.release()
+            var generated_text = json.render_json(unsafe: read(ptr_of(generated_root)))
+            defer: generated_text.release()
+            if not base_text.as_str().equal(generated_text.as_str()):
+                return doc_util.fail[Project](
+                    "BOBA_STALE_DESCRIPTOR",
+                    "descriptor is stale relative to Milk Tea declarations; run `boba generate`",
+                )
+        schema_inspection.append("legacy-mtc-parse")
+    else:
+        let inspected = try compiler_reader.capture_compiler_inspect(analysis_abs.as_str())
+        var inspected_root = inspected
+        defer: inspected_root.release()
+        var generated_opt: Result[json.JsonValue, errors.RuntimeError]
+        if base_exists:
+            generated_opt = compiler_reader.descriptor_from_declarations(
+                ptr_of(inspected_root),
+                project.id.as_str(),
+                "compiler-inspect",
+                ptr_of(base_root),
+                project.analysis_entry.as_str(),
+            )
+        else:
+            generated_opt = compiler_reader.descriptor_from_declarations(
+                ptr_of(inspected_root),
+                project.id.as_str(),
+                "compiler-inspect",
+                null,
+                project.analysis_entry.as_str(),
+            )
+        var generated_value = generated_opt else as failure:
+            return Result[Project, errors.RuntimeError].failure(error = failure)
+        generated_root.release()
+        generated_root = generated_value
+        if base_exists and not allow_descriptor_refresh:
+            var base_text = json.render_json(unsafe: read(ptr_of(base_root)))
+            defer: base_text.release()
+            var generated_text = json.render_json(unsafe: read(ptr_of(generated_root)))
+            defer: generated_text.release()
+            if not base_text.as_str().equal(generated_text.as_str()):
+                return doc_util.fail[Project](
+                    "BOBA_STALE_DESCRIPTOR",
+                    "generated descriptor does not match live compiler inspection; run `boba generate`",
+                )
+        schema_inspection.append("compiler-inspect")
+    var descriptor_parsed = schema_mod.parse_descriptor(ptr_of(generated_root)) else as failure:
         return Result[Project, errors.RuntimeError].failure(error = errors.RuntimeError(
             code = failure.code,
             message = failure.message,
         ))
+    if metadata_legacy:
+        if not descriptor_parsed.inspection_mode.as_str().equal("fallback-descriptor") and not descriptor_parsed.inspection_mode.as_str().equal("legacy-descriptor"):
+            descriptor_parsed.release()
+            return doc_util.fail[Project]("BOBA_METADATA_SOURCE", "legacy-descriptor mode requires a fallback-descriptor descriptor")
     project.descriptor_root.release()
-    project.descriptor_root = descriptor_root
+    project.descriptor_root = generated_root.clone()
     project.schema.release()
     project.schema = descriptor_parsed
-    project.inspection_blocked = not project.schema.inspection_mode.as_str().equal("compiler")
-    if project.inspection_blocked:
-        project.inspection_detail.release()
-        project.inspection_detail = string.String.from_str(compiler_reader.BLOCKED_DETAIL)
+    project.inspection_blocked = not metadata_inspect
+    project.inspection_detail.release()
+    if metadata_legacy:
+        project.inspection_detail = string.String.from_str("explicit legacy-descriptor fixture mode; live compiler inspection blocked")
+    else if metadata_parse:
+        project.inspection_detail = string.String.from_str("explicit legacy-mtc-parse fixture mode using `mtc parse`; live `mtc inspect` is blocked")
     else:
-        project.inspection_detail.release()
-        project.inspection_detail = string.String.from_str("compiler inspection available")
+        project.inspection_detail = string.String.from_str("live compiler inspection available via `mtc inspect`")
     project.deps_fingerprint.release()
     project.deps_fingerprint = compute_deps_fingerprint(project.dependencies)
     project.schema_fingerprint.release()
     project.schema_fingerprint = schema_mod.save_schema_fingerprint(project.schema)
+    project.analysis_sha256.release()
+    if analysis_exists:
+        let analysis_hash = try io_util.sha256_file(analysis_abs.as_str())
+        project.analysis_sha256 = analysis_hash
+    else:
+        project.analysis_sha256 = string.String.create()
+    project.descriptor_sha256.release()
+    var canonical_descriptor = json.render_json(unsafe: read(ptr_of(project.descriptor_root)))
+    defer: canonical_descriptor.release()
+    project.descriptor_sha256 = io_util.sha256_text(canonical_descriptor.as_str())
     project.runner_fingerprint.release()
     project.runner_fingerprint = schema_mod.runner_fingerprint(
         project.schema,
@@ -423,9 +596,21 @@ public function load_project(raw_root: str) -> Result[Project, errors.RuntimeErr
         project.schema.target.as_str(),
         project.schema.generator_version.as_str(),
         project.deps_fingerprint.as_str(),
+        project.metadata_source.as_str(),
+        project.analysis_entry.as_str(),
+        project.analysis_sha256.as_str(),
+        project.descriptor_sha256.as_str(),
     )
     completed = true
     return Result[Project, errors.RuntimeError].success(value = project)
+
+
+public function load_project(raw_root: str) -> Result[Project, errors.RuntimeError]:
+    return load_project_internal(raw_root, false)
+
+
+public function load_project_for_generate(raw_root: str) -> Result[Project, errors.RuntimeError]:
+    return load_project_internal(raw_root, true)
 
 
 public function collect_content_files(project: ref[Project], suffix: str) -> Result[vec.Vec[ContentFile], errors.RuntimeError]:
@@ -522,7 +707,7 @@ public function collect_content_files(project: ref[Project], suffix: str) -> Res
 
 public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[LoadedScene], errors.RuntimeError]:
     var files = try collect_content_files(ref_of(project), ".scene.json")
-    defer: files.release()
+    defer: release_content_files(ref_of(files))
     var result = vec.Vec[LoadedScene].create()
     var completed = false
     defer:

@@ -57,7 +57,9 @@ function test_descriptor_parse_and_validate() -> void:
             issue.value.release()
         Option.none:
             expect(false, "101 should be rejected")
-    var wrong = registry.check_field_value("demo.health", "hp.current", value.field_text("50"), true)
+    var wrong_value = value.field_text("50")
+    defer: wrong_value.release()
+    var wrong = registry.check_field_value("demo.health", "hp.current", wrong_value, true)
     match wrong:
         Option.some as issue:
             expect_eq(issue.value.code.as_str(), "BOBA_TYPE")
@@ -75,6 +77,53 @@ function test_fingerprints_stable() -> void:
     defer: fp2.release()
     expect_eq(fp1.as_str(), fp2.as_str())
     expect_eq(fp1.len(), 64)
-    var rp = schema.runner_fingerprint(registry, "0.39.1", "abc", "linux", "1", "")
+    var rp = schema.runner_fingerprint(registry, "0.39.1", "abc", "linux", "1", "", "legacy-descriptor", "src/health.mt", "deadbeef", "cafebabe")
     defer: rp.release()
     expect_eq(rp.len(), 64)
+
+function parse_descriptor_text(text_value: str) -> Result[schema.SchemaRegistry, schema.SchemaError]:
+    var root = json.parse_json(text_value) else as error:
+        return Result[schema.SchemaRegistry, schema.SchemaError].failure(
+            error = schema.make_schema_error("BOBA_JSON_SYNTAX", "descriptor json parse failed"),
+        )
+    defer: root.release()
+    return schema.parse_descriptor(ptr_of(root))
+
+@[test]
+function test_descriptor_semantic_validation() -> void:
+    let bad_range = "{\"format\":\"boba.descriptor.v1\",\"components\":[{\"id\":\"demo.x\",\"name\":\"X\",\"fields\":[{\"id\":\"x.v\",\"name\":\"v\",\"kind\":\"integer\",\"min\":10,\"max\":5}]}]}"
+    match parse_descriptor_text(bad_range):
+        Result.success as payload:
+            var registry = payload.value
+            registry.release()
+            expect(false, "invalid range accepted")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_SCHEMA_FIELD")
+            failure.error.release()
+    let bad_default = "{\"format\":\"boba.descriptor.v1\",\"components\":[{\"id\":\"demo.x\",\"name\":\"X\",\"fields\":[{\"id\":\"x.v\",\"name\":\"v\",\"kind\":\"integer\",\"min\":0,\"max\":10,\"default\":20}]}]}"
+    match parse_descriptor_text(bad_default):
+        Result.success as payload:
+            var registry = payload.value
+            registry.release()
+            expect(false, "out-of-range default accepted")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_SCHEMA_FIELD")
+            failure.error.release()
+    let duplicate_name = "{\"format\":\"boba.descriptor.v1\",\"components\":[{\"id\":\"demo.x\",\"name\":\"X\",\"fields\":[{\"id\":\"x.a\",\"name\":\"v\",\"kind\":\"integer\"},{\"id\":\"x.b\",\"name\":\"v\",\"kind\":\"integer\"}]}]}"
+    match parse_descriptor_text(duplicate_name):
+        Result.success as payload:
+            var registry = payload.value
+            registry.release()
+            expect(false, "duplicate binding name accepted")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_SCHEMA_DUPLICATE")
+            failure.error.release()
+    let unknown_require = "{\"format\":\"boba.descriptor.v1\",\"components\":[{\"id\":\"demo.x\",\"name\":\"X\",\"requires\":[\"demo.missing\"],\"fields\":[]}]}"
+    match parse_descriptor_text(unknown_require):
+        Result.success as payload:
+            var registry = payload.value
+            registry.release()
+            expect(false, "unknown requirement accepted")
+        Result.failure as failure:
+            expect_eq(failure.error.code.as_str(), "BOBA_SCHEMA_FIELD")
+            failure.error.release()

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify M0-M3
+    name: Verify M0-M3.5
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
-            build-essential libssl-dev zlib1g-dev libzstd-dev libbrotli-dev python3
+            build-essential libssl-dev zlib1g-dev libzstd-dev libbrotli-dev python3 valgrind
       - name: Verify
         env:
           MTC_BIN: ${{ github.workspace }}/mt-lang/vendor/bootstrap/linux-x86_64/mtc

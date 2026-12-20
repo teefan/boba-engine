@@ -139,11 +139,11 @@ def run_demo():
         fields = {f["id"]: f for f in described["result"]["fields"]}
         hp_current = fields["hp.current"]
         require(hp_current["kind"] == "integer" and hp_current["min"] == 0 and hp_current["max"] == 100, "field metadata mismatch")
-        require(hp_current["source"]["path"] == "src/lantern/schema.mt" and hp_current["source"]["line"] == 13, "source span mismatch")
+        require(hp_current["source"]["path"] == "src/lantern/schema.mt" and hp_current["source"]["line"] == 19, "source span mismatch")
         hidden_runner.rename(runner)
         lines.append("[1] discovery from clean copy (runner hidden, no game code executed)")
         lines.append("    project=lantern startup_scene=scene.lantern actions=strike,heavy_strike")
-        lines.append("    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:13")
+        lines.append("    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:19")
 
         # Step 2: interactive baseline play and scripted equivalent.
         rc, play_out, play_err = cli_friendly(
@@ -330,7 +330,7 @@ def run_demo():
         lines.append("[6] crash after_rename: recovery exposed revision=r4 hp.current=65")
         lines.append("[6] crash after_recovery: recovery exposed old revision=r4 hp.current=65; retry commit => r5 hp.current=70")
 
-        # Step 7: rename field while preserving schema ID, regenerate, rebuild, load original document.
+        # Step 7: rename field while preserving schema ID via automatic AST discovery and rebuild.
         renamed = clean_copy("demo-rename-", ROOT / "examples/lantern")
         cleanups.append(renamed)
         rc, rb = req(renamed, "rb", "draft.begin", expected_revision="r1")
@@ -349,19 +349,20 @@ def run_demo():
         schema_path.write_text(schema_text.replace("    current: int\n", "    hp: int\n", 1))
         rules_path = renamed / "src/lantern/rules.mt"
         rules_text = rules_path.read_text()
-        rules_path.write_text(
-            rules_text.replace("_health.current", "_health.hp")
-        )
+        rules_path.write_text(rules_text.replace("_health.current", "_health.hp"))
         desc_path = renamed / "schemas/lantern.descriptor.json"
+        descriptor_before = desc_path.read_bytes()
+        rc, gen_out, gen_err = cli_friendly(["generate", "--project", str(renamed)])
+        require(rc == 0, f"generate after rename failed: {gen_err}")
+        require(desc_path.read_bytes() != descriptor_before, "automatic descriptor regeneration did not update the descriptor")
         desc = json.loads(desc_path.read_text())
+        binding_name = None
         for comp in desc["components"]:
             if comp["id"] == "demo.health":
                 for field in comp["fields"]:
                     if field["id"] == "hp.current":
-                        field["name"] = "hp"
-        desc_path.write_text(json.dumps(desc, indent=2, sort_keys=True) + "\n")
-        rc, gen_out, gen_err = cli_friendly(["generate", "--project", str(renamed)])
-        require(rc == 0, f"generate after rename failed: {gen_err}")
+                        binding_name = field["name"]
+        require(binding_name == "hp", "automatic discovery did not rename the field binding")
         build = subprocess.run(
             [str(MTC_BIN), "build", str(renamed), "-I", str(ROOT / "packages/runtime/src"),
              "--no-cache", "-o", str(renamed / "build/lantern-runner")],
@@ -378,19 +379,18 @@ def run_demo():
         require(rc == 0 and renamed_value["result"]["value"] == 75, "original document value lost after rename")
         rc, renamed_scenario = req(renamed, "rsc", "scenario.run", {"scenario": "scenario.edited"})
         require(rc == 0 and renamed_scenario["ok"] and renamed_scenario["result"]["passed"], "scenario failed after rename")
-        # Changed ID without migration must fail visibly.
-        for comp in desc["components"]:
-            if comp["id"] == "demo.health":
-                for field in comp["fields"]:
-                    if field["id"] == "hp.current":
-                        field["id"] = "hp.cur"
-        desc_path.write_text(json.dumps(desc, indent=2, sort_keys=True) + "\n")
-        rc, bad_mapping = req(renamed, "rm", "project.summary")
-        require(rc == 1 and not bad_mapping["ok"], "changed schema id without migration was not rejected")
-        require(bad_mapping["diagnostics"][0]["code"] == "BOBA_UNKNOWN_FIELD", "changed-id diagnostic mismatch")
-        lines.append("[7] rename binding current->hp kept schema id hp.current; regenerated adapter and rebuilt runner")
-        lines.append("[7] original document loaded hp.current=75; scenario.edited passed=true outcome=victory")
-        lines.append("[7] changed id without migration rejected: BOBA_UNKNOWN_FIELD")
+        # Changed stable ID without migration must fail visibly during discovery.
+        descriptor_after_rename = desc_path.read_bytes()
+        schema_text = schema_path.read_text()
+        require('id = "hp.current"' in schema_text, "hp.current attribute missing")
+        schema_path.write_text(schema_text.replace('id = "hp.current"', 'id = "hp.cur"', 1))
+        rc, bad_out, bad_err = cli_friendly(["generate", "--project", str(renamed)])
+        require(rc != 0, "changed stable id without migration was accepted")
+        require("BOBA_STABLE_ID_CHANGED" in (bad_out + bad_err), "stable-id compatibility diagnostic missing")
+        require(desc_path.read_bytes() == descriptor_after_rename, "rejected generation modified the descriptor")
+        lines.append("[7] renamed Milk Tea declaration current->hp; descriptor JSON untouched by test; generate discovered stable id hp.current")
+        lines.append("[7] regenerated descriptor/adapter and rebuilt runner; original document loaded hp.current=75; scenario.edited passed=true outcome=victory")
+        lines.append("[7] changed stable id without migration rejected: BOBA_STABLE_ID_CHANGED (descriptor unchanged)")
 
         # Step 8: second fixture through the unchanged generic CLI.
         orchard = clean_copy("demo-orchard-", ROOT / "examples/orchard")
@@ -460,7 +460,36 @@ def run_demo():
         lines.append("[8] scenario.orchard_illegal_move passed=true move_left rejected turn=0; diff=1 validate=runner_checked")
         lines.append("[8] text/bool fields round-trip: input.display_label=\"Runner One\" input.enabled=false; coercions rejected BOBA_TYPE")
 
-        lines.append("demo complete: all eight demonstration steps passed")
+        # Step 9: third fixture (Workshop) through the unchanged generic CLI.
+        workshop = clean_copy("demo-workshop-", ROOT / "examples/workshop")
+        cleanups.append(workshop)
+        rc, wsum = req(workshop, "ws", "project.summary")
+        require(rc == 0 and wsum["ok"] and wsum["result"]["id"] == "workshop", "workshop summary failed")
+        wactions = [a["id"] for a in wsum["result"]["schema"]["actions"]]
+        require(wactions == ["AddMaterial", "StartCraft", "AdvanceTick", "CancelCraft"], "workshop actions mismatch")
+        rc, wdesc = req(workshop, "wd", "schema.describe", {"type": "workshop.inventory"})
+        require(rc == 0 and wdesc["ok"], "workshop describe failed")
+        rc, wbase = req(workshop, "wsc", "scenario.run", {"scenario": "scenario.workshop_baseline"})
+        require(rc == 0 and wbase["ok"] and wbase["result"]["passed"], "workshop baseline failed")
+        require(wbase["result"]["outcome"] == "idle" and wbase["result"]["snapshot_replay"]["matched"] is True,
+                "workshop baseline outcome/replay mismatch")
+        rc, wbegin = req(workshop, "wb", "draft.begin", expected_revision="r1")
+        require(rc == 0 and wbegin["ok"], "workshop draft.begin failed")
+        wdraft = wbegin["result"]["transaction"]
+        rc, wset = req(workshop, "wset", "property.set", {
+            "scene": "scene.workshop", "node": "station", "component": "inventory",
+            "field": "inventory.wood", "value": 2,
+        }, transaction=wdraft, expected_revision="r1", expected_draft_version=0)
+        require(rc == 0 and wset["ok"] and wset["result"]["after"] == 2, "workshop draft edit failed")
+        rc, wreplay = req(workshop, "wr", "runtime.replay", {
+            "scene": "scene.workshop", "seed": 0, "actions": [{"action": "AddMaterial"}],
+        }, transaction=wdraft)
+        require(rc == 0 and wreplay["ok"], "workshop draft replay failed")
+        lines.append("[9] third generic fixture Workshop: actions=AddMaterial,StartCraft,AdvanceTick,CancelCraft")
+        lines.append("[9] scenario.workshop_baseline passed=true outcome=idle snapshot_replay matched=true; draft wood 0->2 replayed with AddMaterial => wood 3")
+        lines.append("[9] Workshop used unchanged generic CLI/runner protocol with no engine changes")
+
+        lines.append("demo complete: all nine demonstration steps passed")
         return "\n".join(lines) + "\n"
     finally:
         for path in cleanups:

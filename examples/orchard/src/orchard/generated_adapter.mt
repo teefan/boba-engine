@@ -8,7 +8,15 @@ import boba.runtime.world as world_mod
 import orchard.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "9d2dcf6be172ec3df1ed9b65c2eb2396b1515a940e1ea398adbeaa26ffe587d4"
-public const GENERATED_RUNNER_FINGERPRINT: str = "fd7742e05c54fbe8df2d6fdeffbe20d369719226a0263febcd6fd6e43664291a"
+public const GENERATED_RUNNER_FINGERPRINT: str = "849747230953b667d72bf8ea4a7dbba40d5408982cecfdf3b7bfc42642cd7a39"
+public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
+public const GENERATED_ANALYSIS_ENTRY: str = "src/orchard/schema.mt"
+public const GENERATED_ANALYSIS_SHA256: str = "e6f4773eb1c615b0015317b35234bac39ab5df28a39d8eb3be549ff6f7c1271d"
+public const GENERATED_DESCRIPTOR_SHA256: str = "6fc2ebc45990899ff32e340ae865e40d8cd65d595b34e17fc32f33f696819cb5"
+public const GENERATED_COMPILER_VERSION: str = "0.39.1"
+public const GENERATED_COMPILER_COMMIT: str = "41d1498b3d67706bd47a5cc1692d0d108e7727cd"
+public const GENERATED_TARGET: str = "linux-x86_64"
+public const GENERATED_GENERATOR_VERSION: str = "1"
 
 public function schema_fingerprint() -> str:
     return GENERATED_SCHEMA_FINGERPRINT

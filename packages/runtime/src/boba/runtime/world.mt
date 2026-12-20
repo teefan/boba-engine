@@ -5,6 +5,7 @@
 import std.component_table as component_table
 import std.entity as entity
 import std.fmt as fmt
+import std.map as map_mod
 import std.string as string
 import std.vec as vec
 
@@ -51,6 +52,8 @@ public struct BehaviorHooks:
     on_disable: BehaviorCallback
     has_destroy: bool
     on_destroy: BehaviorCallback
+    has_update: bool
+    on_update: BehaviorCallback
 
 
 struct BehaviorBinding:
@@ -86,6 +89,18 @@ struct DeferredSet:
     component_id: string.String
     field_id: string.String
     value: value_mod.FieldValue
+
+
+struct DeferredComponentChange:
+    key: EntityKey
+    component_id: string.String
+    adding: bool
+
+
+struct DeferredTransformChange:
+    key: EntityKey
+    present: bool
+    transform: transform_mod.Transform2D
 
 
 public struct MutationCause:
@@ -197,6 +212,7 @@ public struct World:
     entities: entity.EntityAllocator
     slot_seen: vec.Vec[bool]
     nodes: component_table.ComponentTable[NodeRow]
+    node_ids: map_mod.Map[str, ptr_uint]
     transforms: component_table.ComponentTable[transform_mod.Transform2D]
     world_transforms: component_table.ComponentTable[transform_mod.Affine2D]
     transform_dirty: bool
@@ -207,6 +223,8 @@ public struct World:
     query_depth: int
     deferred_spawns: vec.Vec[EntityKey]
     deferred_destroys: vec.Vec[EntityKey]
+    deferred_components: vec.Vec[DeferredComponentChange]
+    deferred_transforms: vec.Vec[DeferredTransformChange]
     deferred_sets: vec.Vec[DeferredSet]
     schema: ptr[schema_mod.SchemaRegistry]?
 
@@ -228,6 +246,8 @@ public function empty_behavior_hooks() -> BehaviorHooks:
         on_disable = behavior_noop,
         has_destroy = false,
         on_destroy = behavior_noop,
+        has_update = false,
+        on_update = behavior_noop,
     )
 
 
@@ -258,6 +278,11 @@ extending DeferredSet:
         this.component_id.release()
         this.field_id.release()
         this.value.release()
+
+
+extending DeferredComponentChange:
+    public editable function release() -> void:
+        this.component_id.release()
 
 
 extending NodeRow:
@@ -370,6 +395,7 @@ extending World:
             entities = entity.EntityAllocator.create(),
             slot_seen = vec.Vec[bool].create(),
             nodes = component_table.ComponentTable[NodeRow].create(),
+            node_ids = map_mod.Map[str, ptr_uint].create(),
             transforms = component_table.ComponentTable[transform_mod.Transform2D].create(),
             world_transforms = component_table.ComponentTable[transform_mod.Affine2D].create(),
             transform_dirty = true,
@@ -380,6 +406,8 @@ extending World:
             query_depth = 0,
             deferred_spawns = vec.Vec[EntityKey].create(),
             deferred_destroys = vec.Vec[EntityKey].create(),
+            deferred_components = vec.Vec[DeferredComponentChange].create(),
+            deferred_transforms = vec.Vec[DeferredTransformChange].create(),
             deferred_sets = vec.Vec[DeferredSet].create(),
             schema = schema_ptr,
         )
@@ -394,6 +422,7 @@ extending World:
                 continue
             unsafe: read(row_ptr).release()
             offset = index + 1
+        this.node_ids.release()
         this.nodes.release()
         this.transforms.release()
         this.world_transforms.release()
@@ -415,6 +444,14 @@ extending World:
         this.domain_events.release()
         this.deferred_spawns.release()
         this.deferred_destroys.release()
+        var ccindex: ptr_uint = 0
+        while ccindex < this.deferred_components.len():
+            let item = this.deferred_components.get(ccindex) else:
+                break
+            unsafe: read(item).release()
+            ccindex += 1
+        this.deferred_components.release()
+        this.deferred_transforms.release()
         var sindex: ptr_uint = 0
         while sindex < this.deferred_sets.len():
             let item = this.deferred_sets.get(sindex) else:
@@ -497,19 +534,16 @@ extending World:
         return Option[str].some(value = unsafe: read(row).name.as_str())
 
     public function find_node(scene_id: str) -> Option[NodeHandle]:
-        var offset: ptr_uint = 0
-        while true:
-            let index = this.nodes.next_present(offset) else:
-                break
-            let row_ptr = this.nodes.get(uint<-index) else:
-                offset = index + 1
-                continue
-            let row = unsafe: read(row_ptr)
-            if not row.pending_destroy and not row.pending_spawn and row.id.as_str().equal(scene_id):
-                let key = EntityKey(index = uint<-index, generation = this.entity_generation(uint<-index))
-                return Option[NodeHandle].some(value = make_handle(this.token, key))
-            offset = index + 1
-        return Option[NodeHandle].none()
+        let index_ptr = this.node_ids.get(scene_id) else:
+            return Option[NodeHandle].none()
+        let index = unsafe: read(index_ptr)
+        let row_ptr = this.nodes.get(uint<-index) else:
+            return Option[NodeHandle].none()
+        let row = unsafe: read(row_ptr)
+        if row.pending_destroy or row.pending_spawn:
+            return Option[NodeHandle].none()
+        let key = EntityKey(index = uint<-index, generation = this.entity_generation(uint<-index))
+        return Option[NodeHandle].some(value = make_handle(this.token, key))
 
     public function node_count() -> ptr_uint:
         var count: ptr_uint = 0
@@ -581,13 +615,10 @@ extending World:
         return Option[vec.Vec[NodeHandle]].some(value = result)
 
     public editable function spawn_node(scene_id: str, display_name: str) -> Result[NodeHandle, errors.RuntimeError]:
-        match this.find_node(scene_id):
-            Option.some:
-                return Result[NodeHandle, errors.RuntimeError].failure(
-                    error = errors.make_runtime_error("BOBA_DUPLICATE_ID", "duplicate node id"),
-                )
-            Option.none:
-                pass
+        if this.node_ids.contains(scene_id):
+            return Result[NodeHandle, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_DUPLICATE_ID", "duplicate node id"),
+            )
         let key = this.alloc_entity_key()
         let handle = make_handle(this.token, key)
         var row = NodeRow(
@@ -603,17 +634,34 @@ extending World:
             pending_spawn = this.query_depth > 0,
         )
         this.nodes.set(key.index, row)
+        let inserted_row = this.nodes.get(key.index) else:
+            return Result[NodeHandle, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_INTERNAL", "inserted node row missing"),
+            )
+        let _ = this.node_ids.set(unsafe: read(inserted_row).id.as_str(), key.index)
         if this.query_depth > 0:
             this.deferred_spawns.push(key)
         else:
             this.run_spawn_lifecycle(handle)
         return Result[NodeHandle, errors.RuntimeError].success(value = handle)
 
+    function lifecycle_node_present(handle: NodeHandle) -> bool:
+        let row = this.row_ptr(handle) else:
+            return false
+        let data = unsafe: read(row)
+        return not data.pending_destroy
+
     editable function run_spawn_lifecycle(handle: NodeHandle) -> void:
+        if not this.lifecycle_node_present(handle):
+            return
         this.invoke_node_hooks(handle, 0)
         this.emit_lifecycle(handle, "create")
+        if not this.lifecycle_node_present(handle):
+            return
         this.invoke_node_hooks(handle, 1)
         this.emit_lifecycle(handle, "ready")
+        if not this.lifecycle_node_present(handle):
+            return
         this.invoke_node_hooks(handle, 2)
         this.emit_lifecycle(handle, "enable")
 
@@ -636,18 +684,22 @@ extending World:
         )
 
     editable function invoke_node_hooks(handle: NodeHandle, phase: int) -> void:
+        if this.row_ptr(handle) == null:
+            return
+        if phase == 5 and not this.is_alive(handle):
+            return
         var column_index: ptr_uint = 0
         while column_index < this.columns.len():
             let column_ptr = this.columns.get(column_index) else:
                 break
-            let column = unsafe: read(column_ptr)
-            if column.rows.has(handle.index):
+            let column_type_id = unsafe: read(column_ptr).type_id.as_str()
+            if unsafe: read(column_ptr).rows.has(handle.index):
                 var binding_index: ptr_uint = 0
                 while binding_index < this.behaviors.len():
                     let binding_ptr = this.behaviors.get(binding_index) else:
                         break
                     let binding = unsafe: read(binding_ptr)
-                    if binding.component_type.as_str().equal(column.type_id.as_str()):
+                    if binding.component_type.as_str().equal(column_type_id):
                         let hooks = binding.hooks
                         if phase == 0 and hooks.has_create:
                             hooks.on_create(ref_of(this), handle)
@@ -659,6 +711,10 @@ extending World:
                             hooks.on_disable(ref_of(this), handle)
                         else if phase == 4 and hooks.has_destroy:
                             hooks.on_destroy(ref_of(this), handle)
+                        else if phase == 5 and hooks.has_update:
+                            hooks.on_update(ref_of(this), handle)
+                        if this.row_ptr(handle) == null:
+                            return
                     binding_index += 1
             column_index += 1
 
@@ -689,6 +745,47 @@ extending World:
                         pass
                 break
             index += 1
+
+    function bool_at(values: ref[vec.Vec[bool]], index: ptr_uint) -> bool:
+        let value_ptr = values.get(index) else:
+            return false
+        return unsafe: read(value_ptr)
+
+    editable function emit_effective_transitions(
+        subtree: ref[vec.Vec[NodeHandle]],
+        old_effective: ref[vec.Vec[bool]],
+    ) -> void:
+        var reverse: ptr_uint = subtree.len()
+        while reverse > 0:
+            reverse -= 1
+            let node_ptr = subtree.get(reverse) else:
+                break
+            let node = unsafe: read(node_ptr)
+            let old_active = this.bool_at(old_effective, reverse)
+            if old_active and not this.node_effective(node):
+                this.invoke_node_hooks(node, 3)
+                this.emit_lifecycle(node, "disable")
+        var index: ptr_uint = 0
+        while index < subtree.len():
+            let node_ptr = subtree.get(index) else:
+                break
+            let node = unsafe: read(node_ptr)
+            let old_active = this.bool_at(old_effective, index)
+            let now_active = this.node_effective(node)
+            if not old_active and now_active:
+                this.invoke_node_hooks(node, 2)
+                this.emit_lifecycle(node, "enable")
+            index += 1
+
+    function capture_effective_flags(subtree: ref[vec.Vec[NodeHandle]]) -> vec.Vec[bool]:
+        var effective_values = vec.Vec[bool].with_capacity(subtree.len())
+        var index: ptr_uint = 0
+        while index < subtree.len():
+            let node_ptr = subtree.get(index) else:
+                break
+            effective_values.push(this.node_effective(unsafe: read(node_ptr)))
+            index += 1
+        return effective_values
 
     public editable function reparent(
         handle: NodeHandle,
@@ -765,6 +862,10 @@ extending World:
                     return Result[bool, errors.RuntimeError].failure(
                         error = errors.make_runtime_error("BOBA_TRANSFORM_SINGULAR", "parent transform is singular"),
                     )
+        var moved_subtree = this.collect_subtree_preorder(handle)
+        defer: moved_subtree.release()
+        var old_effective = this.capture_effective_flags(ref_of(moved_subtree))
+        defer: old_effective.release()
         this.remove_from_parent(handle)
         let row = this.row_ptr(handle) else:
             return Result[bool, errors.RuntimeError].failure(
@@ -791,6 +892,7 @@ extending World:
             this.transforms.set(handle.index, new_local)
         this.transform_dirty = true
         this.refresh_effective_from_roots()
+        this.emit_effective_transitions(ref_of(moved_subtree), ref_of(old_effective))
         return Result[bool, errors.RuntimeError].success(value = true)
 
     public editable function set_local_enabled(handle: NodeHandle, enabled: bool) -> Result[bool, errors.RuntimeError]:
@@ -802,9 +904,14 @@ extending World:
             return Result[bool, errors.RuntimeError].failure(
                 error = errors.make_runtime_error("BOBA_STALE_HANDLE", "node handle is stale"),
             )
-        unsafe: read(row).local_enabled = enabled
+        let old_local = unsafe: read(row).local_enabled
+        if old_local == enabled:
+            return Result[bool, errors.RuntimeError].success(value = true)
         var subtree = this.collect_subtree_preorder(handle)
-        var changed = vec.Vec[NodeHandle].create()
+        defer: subtree.release()
+        var old_effective = this.capture_effective_flags(ref_of(subtree))
+        defer: old_effective.release()
+        unsafe: read(row).local_enabled = enabled
         var index: ptr_uint = 0
         while index < subtree.len():
             let node_ptr = subtree.get(index) else:
@@ -822,39 +929,11 @@ extending World:
                     index += 1
                     continue
                 parent_eff = unsafe: read(parent_row).effective_enabled
-            let old_eff = data.effective_enabled
             let new_eff = parent_eff and data.local_enabled
-            if new_eff != old_eff:
-                unsafe: read(node_row).effective_enabled = new_eff
-                if new_eff and not old_eff:
-                    changed.push(node)
+            unsafe: read(node_row).effective_enabled = new_eff
             index += 1
-        if not enabled:
-            var reverse: ptr_uint = subtree.len()
-            while reverse > 0:
-                reverse -= 1
-                let node_ptr = subtree.get(reverse) else:
-                    break
-                let node = unsafe: read(node_ptr)
-                if not this.node_effective(node):
-                    if this.node_has_row(node):
-                        this.invoke_node_hooks(node, 3)
-                        this.emit_lifecycle(node, "disable")
-        else:
-            var cindex: ptr_uint = 0
-            while cindex < changed.len():
-                let node_ptr = changed.get(cindex) else:
-                    break
-                let node = unsafe: read(node_ptr)
-                this.invoke_node_hooks(node, 2)
-                this.emit_lifecycle(node, "enable")
-                cindex += 1
-        changed.release()
-        subtree.release()
+        this.emit_effective_transitions(ref_of(subtree), ref_of(old_effective))
         return Result[bool, errors.RuntimeError].success(value = true)
-
-    function node_has_row(handle: NodeHandle) -> bool:
-        return this.row_ptr(handle) != null
 
     function node_effective(handle: NodeHandle) -> bool:
         let row = this.row_ptr(handle) else:
@@ -963,6 +1042,13 @@ extending World:
             return Result[bool, errors.RuntimeError].failure(
                 error = errors.make_runtime_error("BOBA_STALE_HANDLE", "node handle is stale or foreign"),
             )
+        if this.query_depth > 0:
+            this.deferred_transforms.push(DeferredTransformChange(
+                key = key_of(handle),
+                present = true,
+                transform = local_value,
+            ))
+            return Result[bool, errors.RuntimeError].success(value = true)
         this.transforms.set(handle.index, local_value)
         this.transform_dirty = true
         return Result[bool, errors.RuntimeError].success(value = true)
@@ -972,6 +1058,13 @@ extending World:
             return false
         if not this.transforms.has(handle.index):
             return false
+        if this.query_depth > 0:
+            this.deferred_transforms.push(DeferredTransformChange(
+                key = key_of(handle),
+                present = false,
+                transform = transform_mod.transform_identity(),
+            ))
+            return true
         let removed = this.transforms.remove(handle.index)
         this.transform_dirty = true
         return removed
@@ -1205,6 +1298,14 @@ extending World:
                     value_mod.FieldKind.text:
                         bag.values.push(value_mod.field_text(""))
             index += 1
+        if this.query_depth > 0:
+            bag.release()
+            this.deferred_components.push(DeferredComponentChange(
+                key = key_of(handle),
+                component_id = string.String.from_str(component_id),
+                adding = true,
+            ))
+            return Result[bool, errors.RuntimeError].success(value = true)
         let column_opt = this.ensure_column(component_id, fields.len()) else:
             bag.release()
             return Result[bool, errors.RuntimeError].failure(
@@ -1221,6 +1322,15 @@ extending World:
     public editable function remove_component(handle: NodeHandle, component_id: str) -> bool:
         if not this.is_alive(handle):
             return false
+        if this.query_depth > 0:
+            if not this.has_component(handle, component_id):
+                return false
+            this.deferred_components.push(DeferredComponentChange(
+                key = key_of(handle),
+                component_id = string.String.from_str(component_id),
+                adding = false,
+            ))
+            return true
         match this.column_index_for(component_id):
             Option.none:
                 return false
@@ -1487,7 +1597,31 @@ extending World:
         if this.query_depth > 0:
             this.query_depth -= 1
 
+    public editable function update_behavior() -> ptr_uint:
+        if this.query_depth > 0:
+            return 0
+        this.begin_query()
+        var handles = this.live_handles()
+        sort_handles_by_id(ref_of(this), ref_of(handles))
+        var updated: ptr_uint = 0
+        var index: ptr_uint = 0
+        while index < handles.len():
+            let handle_ptr = handles.get(index) else:
+                break
+            let handle = unsafe: read(handle_ptr)
+            if this.is_alive(handle) and this.node_effective(handle):
+                this.invoke_node_hooks(handle, 5)
+                updated += 1
+            index += 1
+        handles.release()
+        this.end_query()
+        let flushed = this.flush_deferred()
+        let _ = flushed
+        return updated
+
     public editable function flush_deferred() -> ptr_uint:
+        if this.query_depth > 0:
+            return 0
         var processed: ptr_uint = 0
         var destroy_index: ptr_uint = 0
         while destroy_index < this.deferred_destroys.len():
@@ -1516,6 +1650,48 @@ extending World:
             spawn_index += 1
         this.deferred_spawns.release()
         this.deferred_spawns = vec.Vec[EntityKey].create()
+
+        var comp_index: ptr_uint = 0
+        while comp_index < this.deferred_components.len():
+            let item = this.deferred_components.get(comp_index) else:
+                break
+            let change = unsafe: read(item)
+            let handle = make_handle(this.token, change.key)
+            if this.is_alive(handle):
+                if change.adding:
+                    match this.add_component(handle, change.component_id.as_str()):
+                        Result.failure as failure:
+                            failure.error.release()
+                        Result.success:
+                            processed += 1
+                else:
+                    if this.remove_component(handle, change.component_id.as_str()):
+                        processed += 1
+            unsafe: read(item).release()
+            comp_index += 1
+        this.deferred_components.release()
+        this.deferred_components = vec.Vec[DeferredComponentChange].create()
+
+        var transform_index: ptr_uint = 0
+        while transform_index < this.deferred_transforms.len():
+            let item = this.deferred_transforms.get(transform_index) else:
+                break
+            let change = unsafe: read(item)
+            let handle = make_handle(this.token, change.key)
+            if this.is_alive(handle):
+                if change.present:
+                    let result = this.set_local_transform(handle, change.transform)
+                    match result:
+                        Result.failure as failure:
+                            failure.error.release()
+                        Result.success:
+                            processed += 1
+                else:
+                    if this.remove_local_transform(handle):
+                        processed += 1
+            transform_index += 1
+        this.deferred_transforms.release()
+        this.deferred_transforms = vec.Vec[DeferredTransformChange].create()
 
         var set_index: ptr_uint = 0
         while set_index < this.deferred_sets.len():
@@ -1564,30 +1740,79 @@ extending World:
         var subtree = this.collect_subtree_preorder(handle)
         defer: subtree.release()
         this.remove_from_parent(handle)
+        var mark_index: ptr_uint = 0
+        while mark_index < subtree.len():
+            let item = subtree.get(mark_index) else:
+                break
+            let node = unsafe: read(item)
+            let row = this.row_ptr(node)
+            if row != null:
+                unsafe: read(row).pending_destroy = true
+            mark_index += 1
         var reverse: ptr_uint = subtree.len()
         while reverse > 0:
             reverse -= 1
             let item = subtree.get(reverse) else:
                 break
             let node = unsafe: read(item)
-            let row = this.row_ptr(node) else:
+            let row_before = this.row_ptr(node) else:
                 continue
-            if unsafe: read(row).effective_enabled:
+            if unsafe: read(row_before).effective_enabled:
                 this.invoke_node_hooks(node, 3)
                 this.emit_lifecycle(node, "disable")
             this.invoke_node_hooks(node, 4)
             this.emit_lifecycle(node, "destroy")
-            var column_index: ptr_uint = 0
-            while column_index < this.columns.len():
-                let column_ptr = this.columns.get(column_index) else:
+            var column_index_start: ptr_uint = 0
+            while column_index_start < this.columns.len():
+                let column_ptr = this.columns.get(column_index_start) else:
                     break
                 let bag_opt = unsafe: read(column_ptr).rows.get(node.index)
                 if bag_opt != null:
                     let bag_ptr = bag_opt
-                    unsafe:
-                        read(bag_ptr).release()
-                        let ignored = read(column_ptr).rows.remove(node.index)
-                        let _ = ignored
+                    unsafe: read(bag_ptr).release()
+                    let ignored = unsafe: read(column_ptr).rows.remove(node.index)
+                    let _ = ignored
+                column_index_start += 1
+            if this.transforms.has(node.index):
+                let removed = this.transforms.remove(node.index)
+                let _ = removed
+            if this.world_transforms.has(node.index):
+                let removed = this.world_transforms.remove(node.index)
+                let _ = removed
+            let row_after = this.row_ptr(node) else:
+                continue
+            let removal_id = unsafe: read(row_after).id.as_str()
+            let _ = this.node_ids.remove(removal_id)
+            unsafe: read(row_after).release()
+            let removed_node = this.nodes.remove(node.index)
+            let _ = removed_node
+            let key = EntityKey(index = node.index, generation = node.generation)
+            let ignored_destroy = this.entities.destroy(entity_of(key))
+            let _ = ignored_destroy
+        this.transform_dirty = true
+
+    editable function discard_partial_scene(
+        handles: ref[vec.Vec[NodeHandle]],
+        initial_columns: ptr_uint,
+    ) -> void:
+        var reverse: ptr_uint = handles.len()
+        while reverse > 0:
+            reverse -= 1
+            let hp = handles.get(reverse) else:
+                break
+            let node = unsafe: read(hp)
+            if not this.handle_resolves(node):
+                continue
+            var column_index: ptr_uint = 0
+            while column_index < this.columns.len():
+                let cp = this.columns.get(column_index) else:
+                    break
+                let bag_opt = unsafe: read(cp).rows.get(node.index)
+                if bag_opt != null:
+                    let bp = bag_opt
+                    unsafe: read(bp).release()
+                    let ignored = unsafe: read(cp).rows.remove(node.index)
+                    let _ = ignored
                 column_index += 1
             if this.transforms.has(node.index):
                 let removed = this.transforms.remove(node.index)
@@ -1595,12 +1820,23 @@ extending World:
             if this.world_transforms.has(node.index):
                 let removed = this.world_transforms.remove(node.index)
                 let _ = removed
-            unsafe: read(row).release()
-            let removed_node = this.nodes.remove(node.index)
-            let _ = removed_node
-            let key = EntityKey(index = node.index, generation = node.generation)
-            let ignored_destroy = this.entities.destroy(entity_of(key))
-            let _ = ignored_destroy
+            let row = this.row_ptr(node)
+            if row != null:
+                let removal_id = unsafe: read(row).id.as_str()
+                let _ = this.node_ids.remove(removal_id)
+                unsafe: read(row).release()
+                let removed_row = this.nodes.remove(node.index)
+                let _ = removed_row
+                let key = EntityKey(index = node.index, generation = node.generation)
+                let ignored_destroy = this.entities.destroy(entity_of(key))
+                let _ = ignored_destroy
+        while this.columns.len() > initial_columns:
+            match this.columns.pop():
+                Option.some as column:
+                    var owned_column = column.value
+                    owned_column.release()
+                Option.none:
+                    break
         this.transform_dirty = true
 
     public editable function instantiate_scene(document: scene_mod.SceneSpec) -> Result[bool, errors.RuntimeError]:
@@ -1612,11 +1848,23 @@ extending World:
             return Result[bool, errors.RuntimeError].failure(
                 error = errors.make_runtime_error("BOBA_LIMIT", "scene node count exceeds limit"),
             )
+        var index_by_id = map_mod.Map[str, ptr_uint].with_capacity(document.nodes.len())
+        defer: index_by_id.release()
         var node_index: ptr_uint = 0
         while node_index < document.nodes.len():
             let node_ptr = document.nodes.get(node_index) else:
                 break
             let node = unsafe: read(node_ptr)
+            if this.node_ids.contains(node.id.as_str()) or index_by_id.contains(node.id.as_str()):
+                return Result[bool, errors.RuntimeError].failure(
+                    error = errors.make_runtime_error("BOBA_DUPLICATE_ID", "scene node id already exists in world"),
+                )
+            let _ = index_by_id.set(node.id.as_str(), node_index)
+            if node.has_parent:
+                if node.parent_id.as_str().equal(node.id.as_str()):
+                    return Result[bool, errors.RuntimeError].failure(
+                        error = errors.make_runtime_error("BOBA_PARENT_CYCLE", "scene node parents itself"),
+                    )
             var component_index: ptr_uint = 0
             while component_index < node.components.len():
                 let component_ptr = node.components.get(component_index) else:
@@ -1721,6 +1969,18 @@ extending World:
                     def_check += 1
                 component_index += 1
             node_index += 1
+        node_index = 0
+        while node_index < document.nodes.len():
+            let node_ptr = document.nodes.get(node_index) else:
+                break
+            let node = unsafe: read(node_ptr)
+            if node.has_parent:
+                if not index_by_id.contains(node.parent_id.as_str()):
+                    return Result[bool, errors.RuntimeError].failure(
+                        error = errors.make_runtime_error("BOBA_MISSING_PARENT", "scene parent node missing"),
+                    )
+            node_index += 1
+        var initial_columns = this.columns.len()
         var keys = vec.Vec[EntityKey].with_capacity(document.nodes.len())
         var created_handles = vec.Vec[NodeHandle].with_capacity(document.nodes.len())
         var setup_ok = true
@@ -1745,6 +2005,10 @@ extending World:
                 pending_spawn = false,
             )
             this.nodes.set(key.index, row)
+            let inserted_row = this.nodes.get(key.index) else:
+                setup_ok = false
+                break
+            let _ = this.node_ids.set(unsafe: read(inserted_row).id.as_str(), key.index)
             node_index += 1
         if setup_ok:
             var link_index: ptr_uint = 0
@@ -1753,9 +2017,10 @@ extending World:
                     break
                 let node = unsafe: read(node_ptr)
                 if node.has_parent:
-                    let parent_scene_index = document.find_node_index(node.parent_id.as_str()) else:
+                    let parent_index_ptr = index_by_id.get(node.parent_id.as_str()) else:
                         setup_ok = false
                         break
+                    let parent_scene_index = unsafe: read(parent_index_ptr)
                     let parent_key_ptr = keys.get(parent_scene_index) else:
                         setup_ok = false
                         break
@@ -1838,14 +2103,7 @@ extending World:
                     break
                 attach_index += 1
         if not setup_ok:
-            var cleanup = created_handles.len()
-            while cleanup > 0:
-                cleanup -= 1
-                let hp = created_handles.get(cleanup) else:
-                    break
-                let handle = unsafe: read(hp)
-                if this.handle_resolves(handle):
-                    this.destroy_subtree_now(handle)
+            this.discard_partial_scene(ref_of(created_handles), initial_columns)
             keys.release()
             created_handles.release()
             return Result[bool, errors.RuntimeError].failure(
@@ -1858,8 +2116,9 @@ extending World:
             let hp = preorder.get(pindex) else:
                 break
             let handle = unsafe: read(hp)
-            this.invoke_node_hooks(handle, 0)
-            this.emit_lifecycle(handle, "create")
+            if this.lifecycle_node_present(handle):
+                this.invoke_node_hooks(handle, 0)
+                this.emit_lifecycle(handle, "create")
             pindex += 1
         var reverse = preorder.len()
         while reverse > 0:
@@ -1867,14 +2126,15 @@ extending World:
             let hp = preorder.get(reverse) else:
                 break
             let handle = unsafe: read(hp)
-            this.invoke_node_hooks(handle, 1)
-            this.emit_lifecycle(handle, "ready")
+            if this.lifecycle_node_present(handle):
+                this.invoke_node_hooks(handle, 1)
+                this.emit_lifecycle(handle, "ready")
         pindex = 0
         while pindex < preorder.len():
             let hp = preorder.get(pindex) else:
                 break
             let handle = unsafe: read(hp)
-            if this.node_effective(handle):
+            if this.lifecycle_node_present(handle) and this.node_effective(handle):
                 this.invoke_node_hooks(handle, 2)
                 this.emit_lifecycle(handle, "enable")
             pindex += 1
@@ -2266,6 +2526,8 @@ public function snapshot_from_json(
     defer:
         if not completed:
             snapshot.release()
+    var index_by_id = map_mod.Map[str, ptr_uint].create()
+    defer: index_by_id.release()
     let nodes_field = unsafe: read(root).get_array("nodes") else:
         return doc_fail[WorldSnapshot]("BOBA_DOCUMENT_FIELD", "snapshot requires nodes array")
     var nodes_array = nodes_field
@@ -2397,46 +2659,58 @@ public function snapshot_from_json(
                     provided_index += 1
                 snap_node.components.push(snap_comp)
                 cindex += 1
-        var duplicate = false
-        var check_index: ptr_uint = 0
-        while check_index < snapshot.nodes.len():
-            let existing = snapshot.nodes.get(check_index) else:
-                break
-            if unsafe: read(existing).id.as_str().equal(snap_node.id.as_str()):
-                duplicate = true
-                break
-            check_index += 1
-        if duplicate:
+        if index_by_id.contains(snap_node.id.as_str()):
             return doc_fail[WorldSnapshot]("BOBA_DUPLICATE_ID", "duplicate snapshot node id")
+        let _ = index_by_id.set(snap_node.id.as_str(), snapshot.nodes.len())
         snapshot.nodes.push(snap_node)
         node_completed = true
         node_index += 1
+    var states = vec.Vec[ubyte].with_capacity(snapshot.nodes.len())
+    var state_fill: ptr_uint = 0
+    while state_fill < snapshot.nodes.len():
+        states.push(0)
+        state_fill += 1
+    defer: states.release()
+    var path = vec.Vec[ptr_uint].create()
+    defer: path.release()
     var validate_index: ptr_uint = 0
     while validate_index < snapshot.nodes.len():
-        let node_ptr = snapshot.nodes.get(validate_index) else:
+        let state_ptr = states.get(validate_index) else:
             break
-        let node = unsafe: read(node_ptr)
-        if node.has_parent:
+        if unsafe: read(state_ptr) == 2:
+            validate_index += 1
+            continue
+        path.clear()
+        var current = validate_index
+        while true:
+            let cur_state_ptr = states.get(current) else:
+                break
+            let cur_state = unsafe: read(cur_state_ptr)
+            if cur_state == 1:
+                return doc_fail[WorldSnapshot]("BOBA_PARENT_CYCLE", "snapshot parent cycle")
+            if cur_state == 2:
+                break
+            unsafe: read(cur_state_ptr) = 1
+            path.push(current)
+            let node_ptr = snapshot.nodes.get(current) else:
+                break
+            let node = unsafe: read(node_ptr)
+            if not node.has_parent:
+                break
             if node.parent_id.as_str().equal(node.id.as_str()):
                 return doc_fail[WorldSnapshot]("BOBA_PARENT_CYCLE", "snapshot node parents itself")
-            let parent_lookup = snapshot.find_node_index(node.parent_id.as_str()) else:
+            let parent_lookup = index_by_id.get(node.parent_id.as_str()) else:
                 return doc_fail[WorldSnapshot]("BOBA_MISSING_PARENT", "snapshot parent node missing")
-            var pos = parent_lookup
-            var steps: ptr_uint = 0
-            while steps <= snapshot.nodes.len():
-                let pnode_ptr = snapshot.nodes.get(pos) else:
-                    break
-                let pnode = unsafe: read(pnode_ptr)
-                if pnode.id.as_str().equal(node.id.as_str()):
-                    return doc_fail[WorldSnapshot]("BOBA_PARENT_CYCLE", "snapshot parent cycle")
-                if not pnode.has_parent:
-                    break
-                let next_lookup = snapshot.find_node_index(pnode.parent_id.as_str()) else:
-                    return doc_fail[WorldSnapshot]("BOBA_MISSING_PARENT", "snapshot ancestor missing")
-                pos = next_lookup
-                steps += 1
-            if steps > snapshot.nodes.len():
-                return doc_fail[WorldSnapshot]("BOBA_PARENT_CYCLE", "snapshot parent cycle")
+            current = unsafe: read(parent_lookup)
+        var path_index: ptr_uint = 0
+        while path_index < path.len():
+            let visited_idx_ptr = path.get(path_index) else:
+                break
+            let visited_idx = unsafe: read(visited_idx_ptr)
+            let visited_state = states.get(visited_idx) else:
+                break
+            unsafe: read(visited_state) = 2
+            path_index += 1
         validate_index += 1
     completed = true
     return Result[WorldSnapshot, errors.RuntimeError].success(value = snapshot)
@@ -2455,6 +2729,8 @@ public function restore_world_from_snapshot(
     world.restore_rng(snapshot.rng_state, snapshot.rng_increment)
     var keys = vec.Vec[EntityKey].with_capacity(snapshot.nodes.len())
     defer: keys.release()
+    var index_by_id = map_mod.Map[str, ptr_uint].with_capacity(snapshot.nodes.len())
+    defer: index_by_id.release()
     var index: ptr_uint = 0
     while index < snapshot.nodes.len():
         let node_ptr = snapshot.nodes.get(index) else:
@@ -2462,6 +2738,7 @@ public function restore_world_from_snapshot(
         let node = unsafe: read(node_ptr)
         let key = world.alloc_entity_key()
         keys.push(key)
+        let _ = index_by_id.set(node.id.as_str(), index)
         let row = NodeRow(
             id = string.String.from_str(node.id.as_str()),
             name = string.String.from_str(node.name.as_str()),
@@ -2475,6 +2752,9 @@ public function restore_world_from_snapshot(
             pending_spawn = false,
         )
         world.nodes.set(key.index, row)
+        let inserted_row = world.nodes.get(key.index) else:
+            return doc_fail[World, errors.RuntimeError]("BOBA_INTERNAL", "snapshot node row missing")
+        let _ = world.node_ids.set(unsafe: read(inserted_row).id.as_str(), key.index)
         if node.has_transform:
             world.transforms.set(key.index, node.transform)
         index += 1
@@ -2484,8 +2764,9 @@ public function restore_world_from_snapshot(
             break
         let node = unsafe: read(node_ptr)
         if node.has_parent:
-            let parent_lookup = snapshot.find_node_index(node.parent_id.as_str()) else:
+            let parent_lookup_ptr = index_by_id.get(node.parent_id.as_str()) else:
                 return doc_fail[World, errors.RuntimeError]("BOBA_MISSING_PARENT", "snapshot parent node missing")
+            let parent_lookup = unsafe: read(parent_lookup_ptr)
             let parent_key_ptr = keys.get(parent_lookup) else:
                 break
             let parent_key = unsafe: read(parent_key_ptr)

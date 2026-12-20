@@ -1,0 +1,47 @@
+{
+  "format": "boba.scene.v1",
+  "id": "scene.workshop",
+  "nodes": [
+    {
+      "components": [
+        {
+          "fields": {
+            "station.enabled": true
+          },
+          "id": "station",
+          "type": "workshop.station"
+        },
+        {
+          "fields": {
+            "inventory.planks": 0,
+            "inventory.wood": 0
+          },
+          "id": "inventory",
+          "type": "workshop.inventory"
+        },
+        {
+          "fields": {
+            "recipe.duration_ticks": 2,
+            "recipe.output_planks": 1,
+            "recipe.wood_cost": 2
+          },
+          "id": "recipe",
+          "type": "workshop.recipe"
+        },
+        {
+          "fields": {
+            "queue.active": false,
+            "queue.pending": 0,
+            "queue.remaining_ticks": 0
+          },
+          "id": "queue",
+          "type": "workshop.production_queue"
+        }
+      ],
+      "enabled": true,
+      "id": "station",
+      "name": "Crafting Station",
+      "parent": null
+    }
+  ]
+}

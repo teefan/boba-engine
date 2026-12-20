@@ -14,11 +14,30 @@ import boba.runtime.errors as errors
 import boba.runtime.json as json
 
 
+function check_manifest_string(
+    root: ptr[json.JsonValue],
+    key: str,
+    expected: str,
+    message: str,
+) -> Result[bool, errors.RuntimeError]:
+    let value_opt = unsafe: read(root).get_string(key)
+    match value_opt:
+        Option.none:
+            return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", message)
+        Option.some as value:
+            if not value.value.equal(expected):
+                return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", message)
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
 public function check_adapter_manifest(project: ref[project_mod.Project]) -> Result[bool, errors.RuntimeError]:
-    var manifest_path = try project_mod.resolve_existing_path(
-        project.root.as_str(),
-        project.adapter_manifest.as_str(),
-    )
+    var manifest_path = string.String.create()
+    match project_mod.resolve_existing_path(project.root.as_str(), project.adapter_manifest.as_str()):
+        Result.success as manifest_payload:
+            manifest_path = manifest_payload.value
+        Result.failure as manifest_failure:
+            manifest_failure.error.release()
+            return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "adapter manifest is missing; run generate")
     defer: manifest_path.release()
     var content = fs.read_text(manifest_path.as_str()) else as failure:
         failure.release()
@@ -51,10 +70,13 @@ public function check_adapter_manifest(project: ref[project_mod.Project]) -> Res
         Option.some as value_r:
             if not value_r.value.equal(project.runner_fingerprint.as_str()):
                 return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "adapter manifest is stale for the current runner; run generate")
-    var adapter_path = try project_mod.resolve_existing_path(
-        project.root.as_str(),
-        project.generated_adapter.as_str(),
-    )
+    var adapter_path = string.String.create()
+    match project_mod.resolve_existing_path(project.root.as_str(), project.generated_adapter.as_str()):
+        Result.success as adapter_payload:
+            adapter_path = adapter_payload.value
+        Result.failure as adapter_failure:
+            adapter_failure.error.release()
+            return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "generated adapter is missing; run generate")
     defer: adapter_path.release()
     var adapter_hash = io_util.sha256_file(adapter_path.as_str()) else as failure:
         return Result[bool, errors.RuntimeError].failure(error = failure)
@@ -66,6 +88,76 @@ public function check_adapter_manifest(project: ref[project_mod.Project]) -> Res
         Option.some as manifest_hash:
             if not manifest_hash.value.equal(adapter_hash.as_str()):
                 return doc_util.fail[bool]("BOBA_RUNNER_MISMATCH", "generated adapter differs from manifest; run generate")
+    let checked_metadata = try check_manifest_string(
+        ptr_of(root),
+        "metadata_source",
+        project.metadata_source.as_str(),
+        "adapter manifest metadata source is stale; run generate",
+    )
+    let _ = checked_metadata
+    let checked_analysis_entry = try check_manifest_string(
+        ptr_of(root),
+        "analysis_entry",
+        project.analysis_entry.as_str(),
+        "adapter manifest analysis entry is stale; run generate",
+    )
+    let _ = checked_analysis_entry
+    let checked_analysis_hash = try check_manifest_string(
+        ptr_of(root),
+        "analysis_sha256",
+        project.analysis_sha256.as_str(),
+        "adapter manifest analysis hash is stale; run generate",
+    )
+    let _ = checked_analysis_hash
+    let checked_descriptor = try check_manifest_string(
+        ptr_of(root),
+        "descriptor",
+        project.descriptor_rel.as_str(),
+        "adapter manifest descriptor path is stale; run generate",
+    )
+    let _ = checked_descriptor
+    let checked_descriptor_hash = try check_manifest_string(
+        ptr_of(root),
+        "descriptor_sha256",
+        project.descriptor_sha256.as_str(),
+        "adapter manifest descriptor hash is stale; run generate",
+    )
+    let _ = checked_descriptor_hash
+    let checked_generator = try check_manifest_string(
+        ptr_of(root),
+        "generator_version",
+        project.schema.generator_version.as_str(),
+        "adapter manifest generator version is incompatible; run generate",
+    )
+    let _ = checked_generator
+    let checked_compiler_version = try check_manifest_string(
+        ptr_of(root),
+        "compiler_version",
+        project.schema.compiler_version.as_str(),
+        "adapter manifest compiler version is stale; run generate",
+    )
+    let _ = checked_compiler_version
+    let checked_compiler_commit = try check_manifest_string(
+        ptr_of(root),
+        "compiler_commit",
+        project.schema.compiler_commit.as_str(),
+        "adapter manifest compiler revision is stale; run generate",
+    )
+    let _ = checked_compiler_commit
+    let checked_target = try check_manifest_string(
+        ptr_of(root),
+        "target",
+        project.schema.target.as_str(),
+        "adapter manifest target is stale; run generate",
+    )
+    let _ = checked_target
+    let checked_deps = try check_manifest_string(
+        ptr_of(root),
+        "dependencies_fingerprint",
+        project.deps_fingerprint.as_str(),
+        "adapter manifest dependencies are stale; run generate",
+    )
+    let _ = checked_deps
     return Result[bool, errors.RuntimeError].success(value = true)
 
 
@@ -112,7 +204,13 @@ public function invoke_runner(
     defer: request_owned.release()
     let manifest_check = try check_adapter_manifest(ref_of(project))
     let _ = manifest_check
-    var runner_path = try project_mod.resolve_existing_path(project.root.as_str(), project.runner_binary.as_str())
+    var runner_path = string.String.create()
+    match project_mod.resolve_existing_path(project.root.as_str(), project.runner_binary.as_str()):
+        Result.success as runner_payload:
+            runner_path = runner_payload.value
+        Result.failure as runner_failure:
+            runner_failure.error.release()
+            return doc_util.fail[json.JsonValue]("BOBA_RUNNER_MISSING", "runner binary is missing; build the example runner")
     defer: runner_path.release()
     if not fs.is_file(runner_path.as_str()):
         return doc_util.fail[json.JsonValue]("BOBA_RUNNER_MISSING", "runner binary is missing; build the example runner")

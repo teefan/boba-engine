@@ -10,6 +10,7 @@
   "descriptor": "schemas/lantern.descriptor.json",
   "format": "boba.project.v1",
   "id": "lantern",
+  "metadata_source": "legacy-mtc-parse",
   "name": "Lantern",
   "runner": {
     "binary": "build/lantern-runner",

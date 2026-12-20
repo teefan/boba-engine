@@ -130,7 +130,7 @@ function cmd_request(args: span[str]) -> int:
 function cmd_generate(args: span[str]) -> int:
     var project_dir = parse_project_dir(args, 1)
     defer: project_dir.release()
-    var project = project_mod.load_project(project_dir.as_str()) else as failure:
+    var project = project_mod.load_project_for_generate(project_dir.as_str()) else as failure:
         var msg = string.String.create()
         defer: msg.release()
         msg.append(failure.code.as_str())
@@ -140,6 +140,16 @@ function cmd_generate(args: span[str]) -> int:
         io.print_err_line(msg.as_str())
         return 1
     defer: project.release()
+    var lock = io_util.acquire_writer_lock(project.root.as_str()) else as failure:
+        var msg = string.String.create()
+        defer: msg.release()
+        msg.append(failure.code.as_str())
+        msg.append(": ")
+        msg.append(failure.message.as_str())
+        failure.release()
+        io.print_err_line(msg.as_str())
+        return 1
+    defer: lock.release()
     match generator.generate_project(ref_of(project)):
         Result.failure as failure:
             var msg = string.String.create()

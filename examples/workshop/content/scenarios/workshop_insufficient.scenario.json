@@ -1,0 +1,40 @@
+{
+  "actions": [
+    {
+      "action": "StartCraft"
+    }
+  ],
+  "assertions": {
+    "outcome": "idle",
+    "turns": [
+      {
+        "accepted": false,
+        "code": "BOBA_INSUFFICIENT_MATERIALS",
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 0,
+              "inventory.wood": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": false,
+              "queue.remaining_ticks": 0
+            }
+          }
+        },
+        "turn": 0
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 0,
+    "actions": 1,
+    "rejected": 1,
+    "turns": 0
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.workshop_insufficient",
+  "scene": "scene.workshop",
+  "seed": 0,
+  "tick_limit": 20
+}

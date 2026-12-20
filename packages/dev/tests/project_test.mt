@@ -16,7 +16,7 @@ const DESCRIPTOR_TEXT: str = (
 const PROJECT_TEXT: str = (
     "{\"format\":\"boba.project.v1\",\"id\":\"demo\",\"name\":\"Demo\","
     "\"descriptor\":\"schemas/demo.descriptor.json\",\"analysis_entry\":\"src/demo/schema.mt\","
-    "\"schema_module\":\"demo.schema\",\"adapter_module\":\"demo.generated_adapter\","
+    "\"schema_module\":\"demo.schema\",\"adapter_module\":\"demo.generated_adapter\",\"metadata_source\":\"legacy-descriptor\","
     "\"content_roots\":[\"content\"],\"startup_scene\":\"scene.test\","
     "\"dependencies\":[\"boba.runtime 0.1.0\"],"
     "\"runner\":{\"binary\":\"build/runner\",\"generated_adapter\":\"src/demo/generated_adapter.mt\",\"manifest\":\"generated/adapter_manifest.json\"}}"

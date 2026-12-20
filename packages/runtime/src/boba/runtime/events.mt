@@ -201,3 +201,13 @@ extending DomainEventQueue:
 
     public function pending_count() -> ptr_uint:
         return this.pending.len()
+
+
+public function release_domain_events(batch: ref[vec.Vec[DomainEvent]]) -> void:
+    var index: ptr_uint = 0
+    while index < batch.len():
+        let item = batch.get(index) else:
+            break
+        unsafe: read(item).release()
+        index += 1
+    batch.release()

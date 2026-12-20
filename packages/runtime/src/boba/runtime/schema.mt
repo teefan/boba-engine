@@ -446,17 +446,15 @@ function parse_field_default(item: ptr[json.JsonValue], field: FieldDef) -> Resu
 function parse_field(obj: ptr[json.JsonValue]) -> Result[FieldDef, SchemaError]:
     if not unsafe: read(obj).is_object():
         return schema_failure[FieldDef]("BOBA_SCHEMA_FIELD", "field must be an object")
-    let id = try require_string(obj, "id")
-    let name = try require_string(obj, "name")
-    let kind_name = try require_string(obj, "kind")
+    var id = try require_string(obj, "id")
+    var name = try require_string(obj, "name")
+    var kind_name = try require_string(obj, "kind")
     var kind = value.field_kind_from_name(kind_name.as_str()) else:
-        var ignored_id = id
-        var ignored_name = name
-        var ignored_kind = kind_name
-        ignored_id.release()
-        ignored_name.release()
-        ignored_kind.release()
+        kind_name.release()
+        id.release()
+        name.release()
         return schema_failure[FieldDef]("BOBA_SCHEMA_FIELD", "unknown field kind")
+    kind_name.release()
     var field = FieldDef(
         id = id,
         name = name,
@@ -526,6 +524,74 @@ function parse_field(obj: ptr[json.JsonValue]) -> Result[FieldDef, SchemaError]:
     return Result[FieldDef, SchemaError].success(value = field)
 
 
+function validate_parsed_field(field: FieldDef) -> Option[SchemaError]:
+    if field.has_min_int and field.has_max_int and field.min_int > field.max_int:
+        return Option[SchemaError].some(value = make_schema_error(
+            "BOBA_SCHEMA_FIELD",
+            "field integer range minimum exceeds maximum",
+        ))
+    if field.has_min_float and field.has_max_float and field.min_float > field.max_float:
+        return Option[SchemaError].some(value = make_schema_error(
+            "BOBA_SCHEMA_FIELD",
+            "field float range minimum exceeds maximum",
+        ))
+    if field.has_default:
+        if field.kind == value.FieldKind.integer:
+            if field.has_min_int and field.default_value.int_value < field.min_int:
+                return Option[SchemaError].some(value = make_schema_error(
+                    "BOBA_SCHEMA_FIELD",
+                    "integer default is below minimum",
+                ))
+            if field.has_max_int and field.default_value.int_value > field.max_int:
+                return Option[SchemaError].some(value = make_schema_error(
+                    "BOBA_SCHEMA_FIELD",
+                    "integer default exceeds maximum",
+                ))
+        if field.kind == value.FieldKind.enum_:
+            var choice_found = false
+            var choice_index: ptr_uint = 0
+            while choice_index < field.choices.len():
+                let choice = field.choices.get(choice_index) else:
+                    break
+                if unsafe: read(choice).value == field.default_value.int_value:
+                    choice_found = true
+                    break
+                choice_index += 1
+            if not choice_found:
+                return Option[SchemaError].some(value = make_schema_error(
+                    "BOBA_SCHEMA_FIELD",
+                    "enum default is not an allowed choice",
+                ))
+        if field.kind == value.FieldKind.floating:
+            if field.has_min_float and field.default_value.float_value < field.min_float:
+                return Option[SchemaError].some(value = make_schema_error(
+                    "BOBA_SCHEMA_FIELD",
+                    "float default is below minimum",
+                ))
+            if field.has_max_float and field.default_value.float_value > field.max_float:
+                return Option[SchemaError].some(value = make_schema_error(
+                    "BOBA_SCHEMA_FIELD",
+                    "float default exceeds maximum",
+                ))
+    if field.kind == value.FieldKind.enum_:
+        var ci: ptr_uint = 0
+        while ci < field.choices.len():
+            let c_ptr = field.choices.get(ci) else:
+                break
+            var cj: ptr_uint = ci + 1
+            while cj < field.choices.len():
+                let d_ptr = field.choices.get(cj) else:
+                    break
+                if unsafe: read(c_ptr).value == unsafe: read(d_ptr).value:
+                    return Option[SchemaError].some(value = make_schema_error(
+                        "BOBA_SCHEMA_FIELD",
+                        "enum choices must have distinct values",
+                    ))
+                cj += 1
+            ci += 1
+    return Option[SchemaError].none()
+
+
 function parse_component(obj: ptr[json.JsonValue]) -> Result[ComponentDef, SchemaError]:
     if not unsafe: read(obj).is_object():
         return schema_failure[ComponentDef]("BOBA_SCHEMA_FIELD", "component must be an object")
@@ -552,6 +618,8 @@ function parse_component(obj: ptr[json.JsonValue]) -> Result[ComponentDef, Schem
     component.description.release()
     component.description = try optional_string(obj, "description", "")
     component.version = int<-try optional_long(obj, "version", 1)
+    if component.version < 1:
+        return schema_failure[ComponentDef]("BOBA_SCHEMA_FIELD", "component version must be at least 1")
     component.custom_validation = try optional_bool(obj, "custom_validation", false)
     component.requires.release()
     component.requires = try parse_string_list_field(obj, "requires")
@@ -567,6 +635,12 @@ function parse_component(obj: ptr[json.JsonValue]) -> Result[ComponentDef, Schem
         let item = unsafe: read(fields_array).array_get(index) else:
             return schema_failure[ComponentDef]("BOBA_SCHEMA_FIELD", "missing field entry")
         var field = try parse_field(item)
+        match validate_parsed_field(field):
+            Option.some as issue:
+                field.release()
+                return Result[ComponentDef, SchemaError].failure(error = issue.value)
+            Option.none:
+                pass
         var duplicate = false
         var check: ptr_uint = 0
         while check < component.fields.len():
@@ -575,10 +649,13 @@ function parse_component(obj: ptr[json.JsonValue]) -> Result[ComponentDef, Schem
             if unsafe: read(existing).id.as_str().equal(field.id.as_str()):
                 duplicate = true
                 break
+            if unsafe: read(existing).name.as_str().equal(field.name.as_str()):
+                duplicate = true
+                break
             check += 1
         if duplicate:
             field.release()
-            return schema_failure[ComponentDef]("BOBA_SCHEMA_DUPLICATE", "duplicate field id in component")
+            return schema_failure[ComponentDef]("BOBA_SCHEMA_DUPLICATE", "duplicate field id or binding name in component")
         component.fields.push(field)
         index += 1
     completed = true
@@ -718,6 +795,32 @@ public function parse_descriptor(root: ptr[json.JsonValue]) -> Result[SchemaRegi
             return schema_failure[SchemaRegistry]("BOBA_SCHEMA_DUPLICATE", "duplicate component id")
         registry.components.push(component)
         index += 1
+    var ref_index: ptr_uint = 0
+    while ref_index < registry.components.len():
+        let comp_ptr = registry.components.get(ref_index) else:
+            break
+        let comp = unsafe: read(comp_ptr)
+        var rindex: ptr_uint = 0
+        while rindex < comp.requires.len():
+            let ref_ptr = comp.requires.get(rindex) else:
+                break
+            let ref_name = unsafe: read(ref_ptr).as_str()
+            if ref_name.equal(comp.id.as_str()):
+                return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "component cannot require itself")
+            if registry.find_component(ref_name) == null:
+                return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "component requires an unknown component type")
+            rindex += 1
+        var cindex: ptr_uint = 0
+        while cindex < comp.conflicts.len():
+            let ref_ptr = comp.conflicts.get(cindex) else:
+                break
+            let ref_name = unsafe: read(ref_ptr).as_str()
+            if ref_name.equal(comp.id.as_str()):
+                return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "component cannot conflict with itself")
+            if registry.find_component(ref_name) == null:
+                return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "component conflicts with an unknown component type")
+            cindex += 1
+        ref_index += 1
     let actions_opt = unsafe: read(root).get_array("actions") else:
         completed = true
         return Result[SchemaRegistry, SchemaError].success(value = registry)
@@ -1129,6 +1232,10 @@ function build_runner_bindings_json(
     target: str,
     generator_version: str,
     deps_fingerprint: str,
+    metadata_source: str,
+    analysis_entry: str,
+    analysis_sha256: str,
+    descriptor_sha256: str,
 ) -> json.JsonValue:
     var root = json.make_object()
     root.set_string("format", "boba.runner-bindings.v1")
@@ -1137,6 +1244,10 @@ function build_runner_bindings_json(
     root.set_string("target", target)
     root.set_string("generator_version", generator_version)
     root.set_string("deps_fingerprint", deps_fingerprint)
+    root.set_string("metadata_source", metadata_source)
+    root.set_string("analysis_entry", analysis_entry)
+    root.set_string("analysis_sha256", analysis_sha256)
+    root.set_string("descriptor_sha256", descriptor_sha256)
     var comps = json.make_array()
     var keys = vec.Vec[string.String].create()
     defer: keys.release()
@@ -1222,6 +1333,10 @@ public function runner_fingerprint(
     target: str,
     generator_version: str,
     deps_fingerprint: str,
+    metadata_source: str,
+    analysis_entry: str,
+    analysis_sha256: str,
+    descriptor_sha256: str,
 ) -> string.String:
     var bindings = build_runner_bindings_json(
         registry,
@@ -1230,6 +1345,10 @@ public function runner_fingerprint(
         target,
         generator_version,
         deps_fingerprint,
+        metadata_source,
+        analysis_entry,
+        analysis_sha256,
+        descriptor_sha256,
     )
     defer: bindings.release()
     return hash_json(bindings)

@@ -1,0 +1,119 @@
+{
+  "actions": [
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "StartCraft"
+    },
+    {
+      "action": "StartCraft"
+    },
+    {
+      "action": "AdvanceTick"
+    },
+    {
+      "action": "AdvanceTick"
+    },
+    {
+      "action": "AdvanceTick"
+    },
+    {
+      "action": "AdvanceTick"
+    }
+  ],
+  "assertions": {
+    "outcome": "idle",
+    "turns": [
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.wood": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": true,
+              "queue.pending": 1,
+              "queue.remaining_ticks": 2
+            }
+          }
+        },
+        "turn": 6
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 1
+            },
+            "workshop.production_queue": {
+              "queue.active": true,
+              "queue.pending": 0,
+              "queue.remaining_ticks": 2
+            }
+          }
+        },
+        "turn": 8
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 2
+            },
+            "workshop.production_queue": {
+              "queue.active": false,
+              "queue.pending": 0,
+              "queue.remaining_ticks": 0
+            }
+          }
+        },
+        "turn": 10
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 10,
+    "actions": 10,
+    "rejected": 0,
+    "turns": 10
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.workshop_queue",
+  "scene": "scene.workshop",
+  "seed": 0,
+  "tick_limit": 20
+}

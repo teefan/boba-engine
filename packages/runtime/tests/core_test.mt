@@ -91,7 +91,14 @@ function test_schedule_order_and_cycle() -> void:
     match order_result:
         Result.success as payload:
             var order = payload.value
-            defer: order.release()
+            defer:
+                var oi: ptr_uint = 0
+                while oi < order.len():
+                    let orow = order.get(oi) else:
+                        break
+                    unsafe: read(orow).release()
+                    oi += 1
+                order.release()
             var joined = order_names(order)
             defer: joined.release()
             expect_eq(joined.as_str(), "a,b,c")
@@ -149,7 +156,7 @@ function test_trace_log_and_domain_queue() -> void:
         Result.failure:
             expect(false, "enqueue failed")
     var batch = queue.publish()
-    defer: batch.release()
+    defer: events.release_domain_events(ref_of(batch))
     expect_eq(batch.len(), 2)
     expect_eq(queue.pending_count(), 0)
     match queue.enqueue(2, "next-boundary", "", 1):

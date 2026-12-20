@@ -107,6 +107,16 @@ extending LoadedScenario:
         this.spec.release()
 
 
+public function release_loaded_scenarios(scenarios: ref[vec.Vec[LoadedScenario]]) -> void:
+    var index: ptr_uint = 0
+    while index < scenarios.len():
+        let item = scenarios.get(index) else:
+            break
+        unsafe: read(item).release()
+        index += 1
+    scenarios.release()
+
+
 extending ScenarioReport:
     public editable function release() -> void:
         this.report.release()
@@ -272,7 +282,7 @@ function parse_scenario(root: ptr[json.JsonValue]) -> Result[ScenarioSpec, error
 
 public function load_scenarios(project: ref[project_mod.Project]) -> Result[vec.Vec[LoadedScenario], errors.RuntimeError]:
     var files = try project_mod.collect_content_files(ref_of(project), ".scenario.json")
-    defer: files.release()
+    defer: project_mod.release_content_files(ref_of(files))
     var result = vec.Vec[LoadedScenario].create()
     var completed = false
     defer:

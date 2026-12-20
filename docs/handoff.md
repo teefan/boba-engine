@@ -1,5 +1,12 @@
 # M0-M3 handoff report
 
+> **M3.5 update:** the foundation audit and current status are recorded in
+> `docs/m35-audit.md` and `docs/m35-handoff.md`. The M3.5 pass added explicit
+> metadata modes, automatic legacy AST discovery/rename verification,
+> Workshop, lifecycle/deferral/memory/transaction hardening, and full
+> sanitizer/Valgrind/benchmark coverage. This file remains the original M0-M3
+> milestone record.
+
 ## Milestone status
 
 - **M0 · Bootstrap — complete, with live compiler inspection blocked.**

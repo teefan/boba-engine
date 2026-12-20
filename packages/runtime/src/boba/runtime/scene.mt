@@ -288,14 +288,17 @@ function parse_component(
                 Result.success as payload:
                     field_value = payload.value
                 Result.failure as failure:
+                    var issue = failure.error
+                    var issue_code = issue.code
                     var message = string.String.create()
                     message.append(context)
                     message.append(": field '")
                     message.append(field_id)
                     message.append("': ")
-                    message.append(failure.error.message.as_str())
+                    message.append(issue.message.as_str())
+                    issue.message.release()
                     return Result[SceneComponent, errors.RuntimeError].failure(error = errors.RuntimeError(
-                        code = failure.error.code,
+                        code = issue_code,
                         message = message,
                     ))
         else:
@@ -450,15 +453,50 @@ public function parse_scene_document(
         seen_ids.set(node.id.as_str(), true)
         scene.nodes.push(node)
         node_index += 1
-    var validate_index: ptr_uint = 0
-    while validate_index < scene.nodes.len():
-        let node_ptr = scene.nodes.get(validate_index) else:
+    var index_by_id = map_mod.Map[str, ptr_uint].with_capacity(scene.nodes.len())
+    defer: index_by_id.release()
+    var map_index: ptr_uint = 0
+    while map_index < scene.nodes.len():
+        let node_ptr = scene.nodes.get(map_index) else:
             break
         let node = unsafe: read(node_ptr)
-        if node.has_parent:
+        let _ = index_by_id.set(node.id.as_str(), map_index)
+        map_index += 1
+    var states = vec.Vec[ubyte].with_capacity(scene.nodes.len())
+    var state_fill: ptr_uint = 0
+    while state_fill < scene.nodes.len():
+        states.push(0)
+        state_fill += 1
+    defer: states.release()
+    var path = vec.Vec[ptr_uint].create()
+    defer: path.release()
+    var validate_index: ptr_uint = 0
+    while validate_index < scene.nodes.len():
+        let state_ptr = states.get(validate_index) else:
+            break
+        if unsafe: read(state_ptr) == 2:
+            validate_index += 1
+            continue
+        path.clear()
+        var current = validate_index
+        while true:
+            let cur_state_ptr = states.get(current) else:
+                break
+            let cur_state = unsafe: read(cur_state_ptr)
+            if cur_state == 1:
+                return document_failure[SceneSpec]("BOBA_PARENT_CYCLE", "scene parent chain contains a cycle")
+            if cur_state == 2:
+                break
+            unsafe: read(cur_state_ptr) = 1
+            path.push(current)
+            let node_ptr = scene.nodes.get(current) else:
+                break
+            let node = unsafe: read(node_ptr)
+            if not node.has_parent:
+                break
             if node.parent_id.as_str().equal(node.id.as_str()):
                 return document_failure[SceneSpec]("BOBA_PARENT_CYCLE", "scene node cannot parent itself")
-            var parent_lookup = scene.find_node_index(node.parent_id.as_str()) else:
+            let parent_lookup = index_by_id.get(node.parent_id.as_str()) else:
                 var message = string.String.create()
                 message.append("scene node '")
                 message.append(node.id.as_str())
@@ -469,22 +507,16 @@ public function parse_scene_document(
                     code = string.String.from_str("BOBA_MISSING_PARENT"),
                     message = message,
                 ))
-            var parent_pos = parent_lookup
-            var steps: ptr_uint = 0
-            while steps <= scene.nodes.len():
-                let parent_ptr = scene.nodes.get(parent_pos) else:
-                    break
-                let parent_node = unsafe: read(parent_ptr)
-                if parent_node.id.as_str().equal(node.id.as_str()):
-                    return document_failure[SceneSpec]("BOBA_PARENT_CYCLE", "scene parent chain contains a cycle")
-                if not parent_node.has_parent:
-                    break
-                let next_lookup = scene.find_node_index(parent_node.parent_id.as_str()) else:
-                    return document_failure[SceneSpec]("BOBA_MISSING_PARENT", "missing ancestor node")
-                parent_pos = next_lookup
-                steps += 1
-            if steps > scene.nodes.len():
-                return document_failure[SceneSpec]("BOBA_PARENT_CYCLE", "scene parent chain contains a cycle")
+            current = unsafe: read(parent_lookup)
+        var path_index: ptr_uint = 0
+        while path_index < path.len():
+            let visited_idx_ptr = path.get(path_index) else:
+                break
+            let visited_idx = unsafe: read(visited_idx_ptr)
+            let visited_state = states.get(visited_idx) else:
+                break
+            unsafe: read(visited_state) = 2
+            path_index += 1
         validate_index += 1
     completed = true
     return Result[SceneSpec, errors.RuntimeError].success(value = scene)

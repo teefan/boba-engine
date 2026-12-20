@@ -10,6 +10,7 @@
   "descriptor": "schemas/orchard.descriptor.json",
   "format": "boba.project.v1",
   "id": "orchard",
+  "metadata_source": "legacy-mtc-parse",
   "name": "Orchard",
   "runner": {
     "binary": "build/orchard-runner",

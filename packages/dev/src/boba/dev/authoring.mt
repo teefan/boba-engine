@@ -3,6 +3,7 @@
 import std.env as env_mod
 import std.fmt as fmt_mod
 import std.fs as fs
+import std.map as map_mod
 import std.libc as libc
 import std.path as path_ops
 import std.string as string
@@ -102,14 +103,24 @@ function append_same_scene_changes(
     path: str,
     changes: ref[vec.Vec[FieldChange]],
 ) -> void:
+    var base_index = map_mod.Map[str, ptr_uint].with_capacity(base_doc.nodes.len())
+    defer: base_index.release()
+    var map_index: ptr_uint = 0
+    while map_index < base_doc.nodes.len():
+        let base_ptr = base_doc.nodes.get(map_index) else:
+            break
+        let base_row = unsafe: read(base_ptr)
+        let _ = base_index.set(base_row.id.as_str(), map_index)
+        map_index += 1
     var node_index: ptr_uint = 0
     while node_index < current_doc.nodes.len():
         let current_node_ptr = current_doc.nodes.get(node_index) else:
             break
         let current_node = unsafe: read(current_node_ptr)
-        let base_node_index = base_doc.find_node_index(current_node.id.as_str()) else:
+        let base_node_index_ptr = base_index.get(current_node.id.as_str()) else:
             node_index += 1
             continue
+        let base_node_index = unsafe: read(base_node_index_ptr)
         let base_node_ptr = base_doc.nodes.get(base_node_index) else:
             node_index += 1
             continue
@@ -349,7 +360,7 @@ public function handle_draft_begin(
     defer: drafts.release()
     var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-    defer: scenes.release()
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
     if scenes.len() == 0:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_MISSING_TARGET", "project has no scene documents")
     var draft_id = string.String.create()
@@ -718,11 +729,25 @@ function crash_if_requested(point: str) -> void:
     match env_mod.get("BOBA_TEST_CRASH_POINT"):
         Option.some as configured:
             if configured.value.equal(point):
+                if point.equal("after_temp_write"):
+                    libc.exit_process(84)
+                if point.equal("after_state_save"):
+                    libc.exit_process(85)
                 if point.equal("after_recovery"):
                     libc.exit_process(86)
                 if point.equal("after_rename"):
                     libc.exit_process(87)
+                if point.equal("after_draft_remove"):
+                    libc.exit_process(88)
         Option.none:
+            pass
+
+
+function cleanup_temp_file(path_value: str) -> void:
+    match fs.remove(path_value):
+        Result.failure as cleanup_failure:
+            cleanup_failure.error.release()
+        Result.success:
             pass
 
 
@@ -742,18 +767,7 @@ function publish_document(
     let stem = path_ops.basename(target_abs.as_str())
     var temp_path = io_util.next_temp_path(directory, stem)
     defer: temp_path.release()
-    match io_util.write_text_durable(temp_path.as_str(), new_content):
-        Result.failure as failure:
-            return Result[bool, errors.RuntimeError].failure(error = failure.error)
-        Result.success:
-            pass
     var recovery_state = state_mod.clone_state(new_state, ptr_of(project.schema)) else as failure:
-        let cleanup = fs.remove(temp_path.as_str())
-        match cleanup:
-            Result.failure as cf:
-                cf.error.release()
-            Result.success:
-                pass
         return Result[bool, errors.RuntimeError].failure(error = failure)
     var recovery = state_mod.RecoveryRecord(
         format = string.String.from_str(state_mod.RECOVERY_FORMAT),
@@ -765,31 +779,25 @@ function publish_document(
         draft_id = string.String.from_str(draft_id),
         new_state = recovery_state,
     )
-    var rec_saved = state_mod.save_recovery(project.root.as_str(), recovery) else as failure:
+    let rec_saved = state_mod.save_recovery(project.root.as_str(), recovery) else as failure:
         var rec_var = recovery
         rec_var.release()
-        let cleanup = fs.remove(temp_path.as_str())
-        match cleanup:
-            Result.failure as cf:
-                cf.error.release()
-            Result.success:
-                pass
         return Result[bool, errors.RuntimeError].failure(error = failure)
-    recovery.release()
     let _ = rec_saved
+    recovery.release()
     crash_if_requested("after_recovery")
+    match io_util.write_text_durable(temp_path.as_str(), new_content):
+        Result.failure as failure:
+            cleanup_temp_file(temp_path.as_str())
+            let _ = state_mod.clear_recovery(project.root.as_str())
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
+        Result.success:
+            pass
+    crash_if_requested("after_temp_write")
     match fs.rename(temp_path.as_str(), target_abs.as_str()):
         Result.failure as failure:
-            var rec_diag = protocol.diag_basic("BOBA_IO", "atomic rename failed")
-            let _ = rec_diag
-            rec_diag.release()
             failure.error.release()
-            let cleanup = fs.remove(temp_path.as_str())
-            match cleanup:
-                Result.failure as cf:
-                    cf.error.release()
-                Result.success:
-                    pass
+            cleanup_temp_file(temp_path.as_str())
             let _ = state_mod.clear_recovery(project.root.as_str())
             return doc_util.fail[bool]("BOBA_IO", "atomic rename failed")
         Result.success:
@@ -801,6 +809,7 @@ function publish_document(
             return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
+    crash_if_requested("after_state_save")
     if draft_id.len > 0:
         var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
             return Result[bool, errors.RuntimeError].failure(error = failure)
@@ -815,6 +824,7 @@ function publish_document(
                         pass
             Option.none:
                 pass
+    crash_if_requested("after_draft_remove")
     let _ = state_mod.clear_recovery(project.root.as_str())
     return Result[bool, errors.RuntimeError].success(value = true)
 
@@ -1047,7 +1057,7 @@ public function handle_history_undo(
         ))
     var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-    defer: scenes.release()
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
     let scene_index = project_mod.find_loaded_scene(scenes, rec.scene.as_str()) else:
         return doc_util.fail[protocol.ResponseOutcome]("BOBA_MISSING_TARGET", "scene document no longer exists")
     let loaded_ptr = scenes.get(scene_index) else:

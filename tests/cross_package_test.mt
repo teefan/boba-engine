@@ -20,7 +20,7 @@ const DESCRIPTOR_TEXT: str = (
 const PROJECT_TEXT: str = (
     "{\"format\":\"boba.project.v1\",\"id\":\"cross\",\"name\":\"Cross\","
     "\"descriptor\":\"schemas/cross.descriptor.json\",\"analysis_entry\":\"src/cross/schema.mt\","
-    "\"schema_module\":\"cross.schema\",\"adapter_module\":\"cross.generated_adapter\","
+    "\"schema_module\":\"cross.schema\",\"adapter_module\":\"cross.generated_adapter\",\"metadata_source\":\"legacy-descriptor\","
     "\"content_roots\":[\"content\"],\"startup_scene\":\"scene.cross\","
     "\"runner\":{\"binary\":\"build/runner\",\"generated_adapter\":\"src/cross/generated_adapter.mt\",\"manifest\":\"generated/adapter_manifest.json\"}}"
 )
@@ -77,7 +77,7 @@ function test_cross_package_project_world_and_snapshot() -> void:
         expect(false, failure.message.as_str())
         failure.release()
         return
-    defer: scenes.release()
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
     let scene_entry = scenes.get(0) else:
         expect(false, "missing scene")
         return

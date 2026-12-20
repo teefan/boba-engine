@@ -1,0 +1,82 @@
+{
+  "actions": [
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "StartCraft"
+    },
+    {
+      "action": "AdvanceTick"
+    },
+    {
+      "action": "CancelCraft"
+    },
+    {
+      "action": "AdvanceTick"
+    }
+  ],
+  "assertions": {
+    "outcome": "idle",
+    "turns": [
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": false,
+              "queue.pending": 0,
+              "queue.remaining_ticks": 0
+            }
+          }
+        },
+        "turn": 5
+      },
+      {
+        "accepted": false,
+        "code": "BOBA_IDLE",
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": false,
+              "queue.remaining_ticks": 0
+            }
+          }
+        },
+        "turn": 5
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 5,
+    "actions": 6,
+    "rejected": 1,
+    "turns": 5
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.workshop_cancel",
+  "scene": "scene.workshop",
+  "seed": 0,
+  "tick_limit": 20
+}

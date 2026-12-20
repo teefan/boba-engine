@@ -1,0 +1,22 @@
+{
+  "adapter_module": "workshop.generated_adapter",
+  "analysis_entry": "src/workshop/schema.mt",
+  "content_roots": [
+    "content"
+  ],
+  "dependencies": [
+    "boba.runtime 0.1.0"
+  ],
+  "descriptor": "schemas/workshop.descriptor.json",
+  "format": "boba.project.v1",
+  "id": "workshop",
+  "metadata_source": "legacy-mtc-parse",
+  "name": "Workshop",
+  "runner": {
+    "binary": "build/workshop-runner",
+    "generated_adapter": "src/workshop/generated_adapter.mt",
+    "manifest": "generated/adapter_manifest.json"
+  },
+  "schema_module": "workshop.schema",
+  "startup_scene": "scene.workshop"
+}

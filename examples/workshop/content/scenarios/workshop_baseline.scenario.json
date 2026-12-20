@@ -1,0 +1,99 @@
+{
+  "actions": [
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "AddMaterial"
+    },
+    {
+      "action": "StartCraft"
+    },
+    {
+      "action": "AdvanceTick"
+    },
+    {
+      "action": "AdvanceTick"
+    }
+  ],
+  "assertions": {
+    "outcome": "idle",
+    "turns": [
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.wood": 1
+            }
+          }
+        },
+        "turn": 1
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.wood": 2
+            }
+          }
+        },
+        "turn": 2
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.wood": 0
+            },
+            "workshop.production_queue": {
+              "queue.active": true,
+              "queue.remaining_ticks": 2
+            }
+          }
+        },
+        "turn": 3
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.production_queue": {
+              "queue.active": true,
+              "queue.remaining_ticks": 1
+            }
+          }
+        },
+        "turn": 4
+      },
+      {
+        "accepted": true,
+        "state": {
+          "station": {
+            "workshop.inventory": {
+              "inventory.planks": 1
+            },
+            "workshop.production_queue": {
+              "queue.active": false,
+              "queue.remaining_ticks": 0
+            }
+          }
+        },
+        "turn": 5
+      }
+    ]
+  },
+  "expected_metrics": {
+    "accepted": 5,
+    "actions": 5,
+    "rejected": 0,
+    "turns": 5
+  },
+  "format": "boba.scenario.v1",
+  "id": "scenario.workshop_baseline",
+  "scene": "scene.workshop",
+  "seed": 0,
+  "tick_limit": 20
+}

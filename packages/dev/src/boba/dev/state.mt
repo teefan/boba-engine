@@ -331,6 +331,26 @@ function state_to_json(state: ProjectState) -> json.JsonValue:
     return root
 
 
+function parse_revision_number(revision: str) -> Option[long]:
+    if revision.len < 2 or revision.byte_at(0) != 114:
+        return Option[long].none()
+    var value: long = 0
+    var index: ptr_uint = 1
+    while index < revision.len:
+        let b = revision.byte_at(index)
+        if b < 48 or b > 57:
+            return Option[long].none()
+        value = value * 10 + long<-(b - 48)
+        index += 1
+    if value < 1:
+        return Option[long].none()
+    return Option[long].some(value = value)
+
+
+function history_corrupt[T](message: str) -> Result[T, errors.RuntimeError]:
+    return doc_util.fail[T]("BOBA_HISTORY_CORRUPT", message)
+
+
 function parse_state_json(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
@@ -440,6 +460,38 @@ function parse_state_json(
                     ))
             state.history.push(rec)
             index += 1
+    let current_revision_number = parse_revision_number(state.revision.as_str()) else:
+        return history_corrupt[ProjectState]("state revision is malformed")
+    if state.history.len() == 0:
+        if not state.revision.as_str().equal("r1"):
+            return history_corrupt[ProjectState]("empty history must remain at initial revision r1")
+    else:
+        var expected_previous = string.String.from_str("r1")
+        defer: expected_previous.release()
+        var expected_number: long = 2
+        var hindex: ptr_uint = 0
+        while hindex < state.history.len():
+            let hp = state.history.get(hindex) else:
+                break
+            let rec = unsafe: read(hp)
+            if not rec.previous.as_str().equal(expected_previous.as_str()):
+                return history_corrupt[ProjectState]("history chain previous revision does not match")
+            let rec_number = parse_revision_number(rec.revision.as_str()) else:
+                return history_corrupt[ProjectState]("history revision id is malformed")
+            if rec_number != expected_number:
+                return history_corrupt[ProjectState]("history revision sequence is not contiguous")
+            expected_previous.release()
+            expected_previous = string.String.from_str(rec.revision.as_str())
+            expected_number += 1
+            hindex += 1
+        let last = state.history.last() else:
+            return history_corrupt[ProjectState]("history head is missing")
+        if not unsafe: read(last).revision.as_str().equal(state.revision.as_str()):
+            return history_corrupt[ProjectState]("history head does not match current revision")
+        if current_revision_number + 1 != expected_number:
+            return history_corrupt[ProjectState]("state revision does not match history sequence")
+    if long<-state.next_revision <= current_revision_number:
+        return history_corrupt[ProjectState]("next_revision counter is inconsistent with current revision")
     completed = true
     return Result[ProjectState, errors.RuntimeError].success(value = state)
 

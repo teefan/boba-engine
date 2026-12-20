@@ -101,7 +101,7 @@ public function load_target_scene(
     var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
         chosen_scene.release()
         return Result[TargetScene, errors.RuntimeError].failure(error = failure)
-    defer: scenes.release()
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
     let scene_index = project_mod.find_loaded_scene(scenes, chosen_scene.as_str()) else:
         chosen_scene.release()
         return doc_util.fail[TargetScene]("BOBA_MISSING_TARGET", "scene document not found")

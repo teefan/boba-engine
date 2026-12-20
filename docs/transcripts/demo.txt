@@ -1,6 +1,6 @@
 [1] discovery from clean copy (runner hidden, no game code executed)
     project=lantern startup_scene=scene.lantern actions=strike,heavy_strike
-    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:13
+    demo.health field hp.current kind=integer range=[0,100] source=src/lantern/schema.mt:19
 [2] play baseline: commands=strike,strike outcome=defeat hero.hp.current=0 beetle.hp.current=10
 [2] scenario.baseline passed=true assertions=4/4 final_state=matches play; counterattacks=50->20,20->0
 [3] draft=draft-1 revision=r1 version=0
@@ -17,11 +17,14 @@
 [6] history.undo r2->r3 restored hp.current=50; scenario.baseline passed=true outcome=defeat
 [6] crash after_rename: recovery exposed revision=r4 hp.current=65
 [6] crash after_recovery: recovery exposed old revision=r4 hp.current=65; retry commit => r5 hp.current=70
-[7] rename binding current->hp kept schema id hp.current; regenerated adapter and rebuilt runner
-[7] original document loaded hp.current=75; scenario.edited passed=true outcome=victory
-[7] changed id without migration rejected: BOBA_UNKNOWN_FIELD
+[7] renamed Milk Tea declaration current->hp; descriptor JSON untouched by test; generate discovered stable id hp.current
+[7] regenerated descriptor/adapter and rebuilt runner; original document loaded hp.current=75; scenario.edited passed=true outcome=victory
+[7] changed stable id without migration rejected: BOBA_STABLE_ID_CHANGED (descriptor unchanged)
 [8] third-party CLI reused unchanged for orchard (different components/actions)
 [8] shelf capacity edit 1->2 in draft: scenario.orchard_edited passed=true outcome=victory snapshot_replay matched=true
 [8] scenario.orchard_illegal_move passed=true move_left rejected turn=0; diff=1 validate=runner_checked
 [8] text/bool fields round-trip: input.display_label="Runner One" input.enabled=false; coercions rejected BOBA_TYPE
-demo complete: all eight demonstration steps passed
+[9] third generic fixture Workshop: actions=AddMaterial,StartCraft,AdvanceTick,CancelCraft
+[9] scenario.workshop_baseline passed=true outcome=idle snapshot_replay matched=true; draft wood 0->2 replayed with AddMaterial => wood 3
+[9] Workshop used unchanged generic CLI/runner protocol with no engine changes
+demo complete: all nine demonstration steps passed

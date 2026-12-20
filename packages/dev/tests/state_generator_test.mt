@@ -25,7 +25,7 @@ const DESCRIPTOR_TEXT: str = (
 const PROJECT_TEXT: str = (
     "{\"format\":\"boba.project.v1\",\"id\":\"demo\",\"name\":\"Demo\","
     "\"descriptor\":\"schemas/demo.descriptor.json\",\"analysis_entry\":\"src/demo/schema.mt\","
-    "\"schema_module\":\"demo.schema\",\"adapter_module\":\"demo.generated_adapter\","
+    "\"schema_module\":\"demo.schema\",\"adapter_module\":\"demo.generated_adapter\",\"metadata_source\":\"legacy-descriptor\","
     "\"content_roots\":[\"content\"],\"startup_scene\":\"scene.test\","
     "\"dependencies\":[\"boba.runtime 0.1.0\"],"
     "\"runner\":{\"binary\":\"build/runner\",\"generated_adapter\":\"src/demo/generated_adapter.mt\",\"manifest\":\"generated/adapter_manifest.json\"}}"
@@ -104,8 +104,9 @@ function test_generator_is_deterministic() -> void:
                                 var mhash_value = mhash_payload.value
                                 mhash_value.release()
                             match io_util.sha256_file(adapter_path.as_str()):
-                                Result.success:
-                                    pass
+                                Result.success as extra_hash_payload:
+                                    var extra_hash = extra_hash_payload.value
+                                    extra_hash.release()
                                 Result.failure as failure:
                                     failure.error.release()
                         Result.failure as failure:

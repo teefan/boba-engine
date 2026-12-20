@@ -1,0 +1,290 @@
+{
+  "actions": [
+    {
+      "description": "Add one wood unit to the station inventory.",
+      "id": "AddMaterial",
+      "label": "Add Material"
+    },
+    {
+      "description": "Consume recipe materials and start or queue a craft.",
+      "id": "StartCraft",
+      "label": "Start Craft"
+    },
+    {
+      "description": "Advance active production by one simulation tick.",
+      "id": "AdvanceTick",
+      "label": "Advance Tick"
+    },
+    {
+      "description": "Cancel the active craft and clear queued production.",
+      "id": "CancelCraft",
+      "label": "Cancel Craft"
+    }
+  ],
+  "compiler": {
+    "commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
+    "inspection": "legacy-mtc-parse",
+    "target": "linux-x86_64",
+    "version": "0.39.1"
+  },
+  "components": [
+    {
+      "custom_validation": true,
+      "description": "Crafting station enabled state.",
+      "fields": [
+        {
+          "default": true,
+          "description": "Whether the station accepts production actions.",
+          "editable": true,
+          "id": "station.enabled",
+          "kind": "boolean",
+          "label": "Enabled",
+          "name": "enabled",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.station",
+      "label": "Station",
+      "name": "Station",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Material and output quantities.",
+      "fields": [
+        {
+          "default": 0,
+          "description": "Available wood units.",
+          "editable": true,
+          "id": "inventory.wood",
+          "kind": "integer",
+          "label": "Wood",
+          "max": 99,
+          "min": 0,
+          "name": "wood",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 0,
+          "description": "Produced plank units.",
+          "editable": false,
+          "id": "inventory.planks",
+          "kind": "integer",
+          "label": "Planks",
+          "max": 99,
+          "min": 0,
+          "name": "planks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.inventory",
+      "label": "Inventory",
+      "name": "Inventory",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Recipe cost, duration, and output.",
+      "fields": [
+        {
+          "default": 2,
+          "description": "Wood consumed by one craft.",
+          "editable": false,
+          "id": "recipe.wood_cost",
+          "kind": "integer",
+          "label": "Wood Cost",
+          "max": 10,
+          "min": 1,
+          "name": "wood_cost",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 2,
+          "description": "Ticks required to finish one craft.",
+          "editable": false,
+          "id": "recipe.duration_ticks",
+          "kind": "integer",
+          "label": "Duration Ticks",
+          "max": 10,
+          "min": 1,
+          "name": "duration_ticks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 1,
+          "description": "Planks produced when a craft completes.",
+          "editable": false,
+          "id": "recipe.output_planks",
+          "kind": "integer",
+          "label": "Output Planks",
+          "max": 10,
+          "min": 1,
+          "name": "output_planks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.recipe",
+      "label": "Recipe",
+      "name": "Recipe",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
+      "description": "Ordered production queue and active craft progress.",
+      "fields": [
+        {
+          "default": false,
+          "description": "Whether a craft is currently in progress.",
+          "editable": false,
+          "id": "queue.active",
+          "kind": "boolean",
+          "label": "Active",
+          "name": "active",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 0,
+          "description": "Number of crafts waiting behind the active craft.",
+          "editable": false,
+          "id": "queue.pending",
+          "kind": "integer",
+          "label": "Pending",
+          "max": 10,
+          "min": 0,
+          "name": "pending",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 0,
+          "description": "Ticks remaining for the active craft.",
+          "editable": false,
+          "id": "queue.remaining_ticks",
+          "kind": "integer",
+          "label": "Remaining Ticks",
+          "max": 10,
+          "min": 0,
+          "name": "remaining_ticks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.production_queue",
+      "label": "Production Queue",
+      "name": "ProductionQueue",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    }
+  ],
+  "format": "boba.descriptor.v1",
+  "generator": {
+    "version": "1"
+  },
+  "project": "workshop"
+}

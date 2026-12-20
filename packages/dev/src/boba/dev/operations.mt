@@ -82,7 +82,7 @@ function failure_outcome_for_error(
     var revision = peek_revision(ref_of(project))
     defer: revision.release()
     var exit_code = 1
-    if err.code.as_str().equal("BOBA_INTERNAL") or err.code.as_str().equal("BOBA_RECOVERY_CONFLICT"):
+    if err.code.as_str().equal("BOBA_INTERNAL") or err.code.as_str().equal("BOBA_RECOVERY_CONFLICT") or err.code.as_str().equal("BOBA_HISTORY_CORRUPT"):
         exit_code = 3
     return protocol.failure_from_error(
         meta.request_id.as_str(),
