@@ -1149,6 +1149,10 @@ function authored_field_value_json(item: value_mod.FieldValue) -> json.JsonValue
             return json.make_float(item.float_value)
         value_mod.FieldKind.text:
             return json.make_string_copy(item.text_value.as_str())
+        value_mod.FieldKind.reference:
+            var ref_obj = json.make_object()
+            ref_obj.set_string("$asset", item.text_value.as_str())
+            return ref_obj
     return json.make_null()
 
 

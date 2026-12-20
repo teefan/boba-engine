@@ -1,8 +1,8 @@
 {
   "adapter_module": "workshop.generated_adapter",
-  "adapter_sha256": "7ec5b5ad2cd0f55f0e74ab548da9f1a6db20cae43669439d74fac697c245e3fd",
+  "adapter_sha256": "b6d1baf02755ea707b081688971eb84083adf58c79346c324d1f7c35d3a6204f",
   "analysis_entry": "src/workshop/schema.mt",
-  "analysis_sha256": "1158d89623a15460ea338d3d9d951a219c1f12c32c721edc0f87745fc3a1158d",
+  "analysis_sha256": "7a106c9e316416dbfde7a65ba6ff76d95ba68c2cb862330dd1cd61b18ebc0d00",
   "compiler_commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
   "compiler_version": "0.39.1",
   "dependencies": [
@@ -10,15 +10,15 @@
   ],
   "dependencies_fingerprint": "e417e86fde347f6424830ab5ff4b045ce991bcf308fd5902c016de03eb072fcd",
   "descriptor": "schemas/workshop.descriptor.json",
-  "descriptor_sha256": "f59b47697b48f2d5abcc3927ce82ca9bf51d91a8ac3b732c45524c8784234677",
+  "descriptor_sha256": "186b61c37ddd0533e11184ad0f30707a754175c0564138bf0ef9d5246ba0b469",
   "format": "boba.adapter-manifest.v1",
   "generated_adapter": "src/workshop/generated_adapter.mt",
   "generator_version": "1",
-  "implementation_fingerprint": "a341e480639ba2773bc755c23200400ad8859599aa657444fce4c3e6b29b654a",
+  "implementation_fingerprint": "1dc76da936929a007367422d655284cf934e0f0a4a5b0a7768091171c7f79841",
   "metadata_source": "legacy-mtc-parse",
   "project": "workshop",
-  "runner_fingerprint": "6f01cf646754e0f2eafeb12c3d27953c6b3d7abbde90baa10298d6fee0f5ada0",
-  "schema_fingerprint": "74ba35b7fb82490222b663dbd7321f3238039b221ba1d6e99dc0de1542f8a829",
+  "runner_fingerprint": "7bc5bd15d29fc6f5d02e8ab3170934fcb9e21d199ed7f1e58bf76cdd9ce83566",
+  "schema_fingerprint": "f700b98423479987985f1e477de4adfb4ca4c0eda74ccac2ad169c74ee46a754",
   "schema_module": "workshop.schema",
   "target": "linux-x86_64"
 }

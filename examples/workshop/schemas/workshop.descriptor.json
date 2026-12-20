@@ -205,6 +205,42 @@
     },
     {
       "custom_validation": true,
+      "description": "Reference to a reusable recipe definition resource.",
+      "fields": [
+        {
+          "description": "Recipe definition asset reference.",
+          "editable": true,
+          "id": "binding.recipe",
+          "kind": "reference",
+          "label": "Recipe",
+          "name": "recipe",
+          "persistent": true,
+          "reference_type": "workshop.recipe_definition",
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.recipe_binding",
+      "label": "Recipe Binding",
+      "name": "RecipeBinding",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "custom_validation": true,
       "description": "Ordered production queue and active craft progress.",
       "fields": [
         {
@@ -286,5 +322,121 @@
   "generator": {
     "version": "1"
   },
-  "project": "workshop"
+  "project": "workshop",
+  "resources": [
+    {
+      "description": "Reusable crafting recipe values.",
+      "fields": [
+        {
+          "default": 2,
+          "description": "Wood consumed by one craft.",
+          "editable": true,
+          "id": "recipe.wood_cost",
+          "kind": "integer",
+          "label": "Wood Cost",
+          "max": 10,
+          "min": 1,
+          "name": "wood_cost",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 2,
+          "description": "Ticks required to finish one craft.",
+          "editable": true,
+          "id": "recipe.duration_ticks",
+          "kind": "integer",
+          "label": "Duration Ticks",
+          "max": 10,
+          "min": 1,
+          "name": "duration_ticks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        },
+        {
+          "default": 1,
+          "description": "Planks produced when a craft completes.",
+          "editable": true,
+          "id": "recipe.output_planks",
+          "kind": "integer",
+          "label": "Output Planks",
+          "max": 10,
+          "min": 1,
+          "name": "output_planks",
+          "persistent": true,
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.recipe_definition",
+      "label": "Recipe Definition",
+      "name": "RecipeDefinition",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    },
+    {
+      "description": "Catalog entry pointing to a recipe definition.",
+      "fields": [
+        {
+          "description": "Referenced recipe definition asset.",
+          "editable": true,
+          "id": "catalog.recipe",
+          "kind": "reference",
+          "label": "Recipe",
+          "name": "recipe",
+          "persistent": true,
+          "reference_type": "workshop.recipe_definition",
+          "sensitive": false,
+          "source": {
+            "column": 0,
+            "end_column": 0,
+            "end_line": 0,
+            "line": 0,
+            "path": "src/workshop/schema.mt"
+          },
+          "transient": false
+        }
+      ],
+      "id": "workshop.catalog_entry",
+      "label": "Catalog Entry",
+      "name": "CatalogEntryDefinition",
+      "source": {
+        "column": 0,
+        "end_column": 0,
+        "end_line": 0,
+        "line": 0,
+        "path": "src/workshop/schema.mt"
+      },
+      "version": 1
+    }
+  ]
 }

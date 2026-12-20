@@ -60,6 +60,8 @@ function field_type_text(kind: value_mod.FieldKind) -> str:
             return "double"
         value_mod.FieldKind.text:
             return "string.String"
+        value_mod.FieldKind.reference:
+            return "string.String"
     return "int"
 
 function sorted_components(registry: schema_mod.SchemaRegistry) -> vec.Vec[ComponentOut]:
@@ -146,6 +148,10 @@ function append_decode_expression(output: ref[string.String], kind: value_mod.Fi
             output.append(local_name)
             output.append(".float_value")
         value_mod.FieldKind.text:
+            output.append("string.String.from_str(")
+            output.append(local_name)
+            output.append(".text_value.as_str())")
+        value_mod.FieldKind.reference:
             output.append("string.String.from_str(")
             output.append(local_name)
             output.append(".text_value.as_str())")
@@ -304,6 +310,14 @@ function generate_component_source(output: ref[string.String], component: schema
                 output.append(field.label.as_str())
                 output.append(" exceeds maximum\"))\n")
                 has_constraint = true
+        if field.kind == value_mod.FieldKind.reference:
+            output.append("    if value.")
+            output.append(field.name.as_str())
+            output.append(".len == 0:\n")
+            output.append("        return Result[bool, string.String].failure(error = string.String.from_str(\"")
+            output.append(field.label.as_str())
+            output.append(" is empty\"))\n")
+            has_constraint = true
         check.release()
         index += 1
     if not has_constraint:
@@ -339,6 +353,8 @@ function generate_component_source(output: ref[string.String], component: schema
                 output.append("world.get_float_field(node, \"")
             value_mod.FieldKind.text:
                 output.append("world.get_text_field(node, \"")
+            value_mod.FieldKind.reference:
+                output.append("world.get_reference_field(node, \"")
         output.append(component.id.as_str())
         output.append("\", \"")
         output.append(field.id.as_str())
@@ -361,7 +377,7 @@ function generate_component_source(output: ref[string.String], component: schema
         output.append("        ")
         output.append(field.name.as_str())
         output.append(" = ")
-        if field.kind == value_mod.FieldKind.boolean or field.kind == value_mod.FieldKind.text or field.kind == value_mod.FieldKind.floating:
+        if field.kind == value_mod.FieldKind.boolean or field.kind == value_mod.FieldKind.text or field.kind == value_mod.FieldKind.floating or field.kind == value_mod.FieldKind.reference:
             output.append("v_")
             fmt_mod.append_ptr_uint(output, entry.index)
         else:
@@ -408,6 +424,10 @@ function generate_component_source(output: ref[string.String], component: schema
                 output.append(")\n")
             value_mod.FieldKind.text:
                 output.append("field_text(value.")
+                output.append(field.name.as_str())
+                output.append(".as_str())\n")
+            value_mod.FieldKind.reference:
+                output.append("field_reference(value.")
                 output.append(field.name.as_str())
                 output.append(".as_str())\n")
         output.append("    let ")
@@ -487,6 +507,18 @@ public function generate_adapter_source(project: ref[project_mod.Project]) -> st
     var components = sorted_components(project.schema)
     defer: components.release()
     append_line(ref_of(output), "public function register_adapter(registry: ref[schema_mod.SchemaRegistry]) -> Result[bool, string.String]:")
+    var res_i: ptr_uint = 0
+    while res_i < project.schema.resources.len():
+        let rp = project.schema.resources.get(res_i) else:
+            break
+        let res_def = unsafe: read(rp)
+        output.append("    if registry.find_resource_type(\"")
+        output.append(res_def.id.as_str())
+        output.append("\") == null:\n")
+        output.append("        return Result[bool, string.String].failure(error = string.String.from_str(\"missing resource type ")
+        output.append(res_def.id.as_str())
+        output.append("\"))\n")
+        res_i += 1
     var cindex: ptr_uint = 0
     while cindex < components.len():
         let entry_ptr = components.get(cindex) else:
@@ -524,6 +556,8 @@ function value_kind_ident(kind: value_mod.FieldKind) -> str:
             return "floating"
         value_mod.FieldKind.text:
             return "text"
+        value_mod.FieldKind.reference:
+            return "reference"
     return "text"
 
 

@@ -7,13 +7,13 @@ import boba.runtime.value as value_mod
 import boba.runtime.world as world_mod
 import workshop.schema as game_schema
 
-public const GENERATED_SCHEMA_FINGERPRINT: str = "74ba35b7fb82490222b663dbd7321f3238039b221ba1d6e99dc0de1542f8a829"
-public const GENERATED_RUNNER_FINGERPRINT: str = "6f01cf646754e0f2eafeb12c3d27953c6b3d7abbde90baa10298d6fee0f5ada0"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "a341e480639ba2773bc755c23200400ad8859599aa657444fce4c3e6b29b654a"
+public const GENERATED_SCHEMA_FINGERPRINT: str = "f700b98423479987985f1e477de4adfb4ca4c0eda74ccac2ad169c74ee46a754"
+public const GENERATED_RUNNER_FINGERPRINT: str = "7bc5bd15d29fc6f5d02e8ab3170934fcb9e21d199ed7f1e58bf76cdd9ce83566"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "1dc76da936929a007367422d655284cf934e0f0a4a5b0a7768091171c7f79841"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/workshop/schema.mt"
-public const GENERATED_ANALYSIS_SHA256: str = "1158d89623a15460ea338d3d9d951a219c1f12c32c721edc0f87745fc3a1158d"
-public const GENERATED_DESCRIPTOR_SHA256: str = "f59b47697b48f2d5abcc3927ce82ca9bf51d91a8ac3b732c45524c8784234677"
+public const GENERATED_ANALYSIS_SHA256: str = "7a106c9e316416dbfde7a65ba6ff76d95ba68c2cb862330dd1cd61b18ebc0d00"
+public const GENERATED_DESCRIPTOR_SHA256: str = "186b61c37ddd0533e11184ad0f30707a754175c0564138bf0ef9d5246ba0b469"
 public const GENERATED_COMPILER_VERSION: str = "0.39.1"
 public const GENERATED_COMPILER_COMMIT: str = "41d1498b3d67706bd47a5cc1692d0d108e7727cd"
 public const GENERATED_TARGET: str = "linux-x86_64"
@@ -26,12 +26,18 @@ public function runner_fingerprint() -> str:
     return GENERATED_RUNNER_FINGERPRINT
 
 public function register_adapter(registry: ref[schema_mod.SchemaRegistry]) -> Result[bool, string.String]:
+    if registry.find_resource_type("workshop.recipe_definition") == null:
+        return Result[bool, string.String].failure(error = string.String.from_str("missing resource type workshop.recipe_definition"))
+    if registry.find_resource_type("workshop.catalog_entry") == null:
+        return Result[bool, string.String].failure(error = string.String.from_str("missing resource type workshop.catalog_entry"))
     if registry.find_component("workshop.inventory") == null:
         return Result[bool, string.String].failure(error = string.String.from_str("missing component workshop.inventory"))
     if registry.find_component("workshop.production_queue") == null:
         return Result[bool, string.String].failure(error = string.String.from_str("missing component workshop.production_queue"))
     if registry.find_component("workshop.recipe") == null:
         return Result[bool, string.String].failure(error = string.String.from_str("missing component workshop.recipe"))
+    if registry.find_component("workshop.recipe_binding") == null:
+        return Result[bool, string.String].failure(error = string.String.from_str("missing component workshop.recipe_binding"))
     if registry.find_component("workshop.station") == null:
         return Result[bool, string.String].failure(error = string.String.from_str("missing component workshop.station"))
     return Result[bool, string.String].success(value = true)
@@ -250,6 +256,41 @@ public function set_recipe(world: ref[world_mod.World], node: world_mod.NodeHand
             pass
     var w_0 = value_mod.field_int(long<-value.wood_cost)
     let w_0_result = world.set_field_value(node, "workshop.recipe", "recipe.wood_cost", w_0)
+    w_0.release()
+    match w_0_result:
+        Result.failure as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
+        Result.success:
+            pass
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+public function decode_recipe_binding(values: ref[vec.Vec[value_mod.FieldValue]]) -> Result[game_schema.RecipeBinding, string.String]:
+    if values.len() <= 0:
+        return Result[game_schema.RecipeBinding, string.String].failure(error = string.String.from_str("missing field binding.recipe"))
+    let f_0_ptr = values.get(0) else:
+        return Result[game_schema.RecipeBinding, string.String].failure(error = string.String.from_str("missing field binding.recipe"))
+    let f_0 = unsafe: read(f_0_ptr)
+    if f_0.kind != value_mod.FieldKind.reference:
+        return Result[game_schema.RecipeBinding, string.String].failure(error = string.String.from_str("wrong field kind for binding.recipe"))
+    return Result[game_schema.RecipeBinding, string.String].success(value = game_schema.RecipeBinding(
+        recipe = string.String.from_str(f_0.text_value.as_str()),
+    ))
+
+public function validate_recipe_binding(value: game_schema.RecipeBinding) -> Result[bool, string.String]:
+    if value.recipe.len == 0:
+        return Result[bool, string.String].failure(error = string.String.from_str("Recipe is empty"))
+    return Result[bool, string.String].success(value = true)
+
+public function get_recipe_binding(world: ref[world_mod.World], node: world_mod.NodeHandle) -> Result[game_schema.RecipeBinding, errors.RuntimeError]:
+    let v_0 = world.get_reference_field(node, "workshop.recipe_binding", "binding.recipe") else:
+        return Result[game_schema.RecipeBinding, errors.RuntimeError].failure(error = errors.make_runtime_error("BOBA_MISSING_FIELD", "missing component field"))
+    return Result[game_schema.RecipeBinding, errors.RuntimeError].success(value = game_schema.RecipeBinding(
+        recipe = v_0,
+    ))
+
+public function set_recipe_binding(world: ref[world_mod.World], node: world_mod.NodeHandle, value: game_schema.RecipeBinding) -> Result[bool, errors.RuntimeError]:
+    var w_0 = value_mod.field_reference(value.recipe.as_str())
+    let w_0_result = world.set_field_value(node, "workshop.recipe_binding", "binding.recipe", w_0)
     w_0.release()
     match w_0_result:
         Result.failure as failure:

@@ -102,7 +102,8 @@
                     "integer",
                     "float",
                     "text",
-                    "enum"
+                    "enum",
+                    "reference"
                   ]
                 },
                 "label": {
@@ -125,6 +126,10 @@
                 },
                 "persistent": {
                   "type": "boolean"
+                },
+                "reference_type": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "sensitive": {
                   "type": "boolean"
@@ -244,6 +249,180 @@
     },
     "project": {
       "type": "string"
+    },
+    "resources": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "choices": {
+                  "items": {
+                    "properties": {
+                      "label": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "label"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "default": {},
+                "description": {
+                  "type": "string"
+                },
+                "editable": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "boolean",
+                    "integer",
+                    "float",
+                    "text",
+                    "enum",
+                    "reference"
+                  ]
+                },
+                "label": {
+                  "type": "string"
+                },
+                "max": {
+                  "type": [
+                    "integer",
+                    "number"
+                  ]
+                },
+                "min": {
+                  "type": [
+                    "integer",
+                    "number"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "persistent": {
+                  "type": "boolean"
+                },
+                "reference_type": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "sensitive": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "doc": {
+                      "type": "string"
+                    },
+                    "end_column": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "end_line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "line": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "transient": {
+                  "type": "boolean"
+                },
+                "units": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "kind"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "doc": {
+                "type": "string"
+              },
+              "end_column": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_line": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "line": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "version": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     }
   },
   "required": [

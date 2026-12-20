@@ -40,6 +40,7 @@ public struct FieldDef:
     label: string.String
     description: string.String
     units: string.String
+    reference_type_id: string.String
     kind: value.FieldKind
     has_min_int: bool
     min_int: long
@@ -72,6 +73,16 @@ public struct ComponentDef:
     source: SourceSpan
 
 
+public struct ResourceTypeDef:
+    id: string.String
+    name: string.String
+    label: string.String
+    description: string.String
+    version: int
+    fields: vec.Vec[FieldDef]
+    source: SourceSpan
+
+
 public struct ActionDef:
     id: string.String
     label: string.String
@@ -87,6 +98,7 @@ public struct SchemaRegistry:
     inspection_mode: string.String
     generator_version: string.String
     components: vec.Vec[ComponentDef]
+    resources: vec.Vec[ResourceTypeDef]
     actions: vec.Vec[ActionDef]
 
 
@@ -161,6 +173,7 @@ extending FieldDef:
         this.label.release()
         this.description.release()
         this.units.release()
+        this.reference_type_id.release()
         this.default_value.release()
         var index: ptr_uint = 0
         while index < this.choices.len():
@@ -202,6 +215,22 @@ extending ComponentDef:
         this.source.release()
 
 
+extending ResourceTypeDef:
+    public editable function release() -> void:
+        this.id.release()
+        this.name.release()
+        this.label.release()
+        this.description.release()
+        var index: ptr_uint = 0
+        while index < this.fields.len():
+            let item = this.fields.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.fields.release()
+        this.source.release()
+
+
 extending ActionDef:
     public editable function release() -> void:
         this.id.release()
@@ -220,6 +249,7 @@ extending SchemaRegistry:
             inspection_mode = string.String.create(),
             generator_version = string.String.create(),
             components = vec.Vec[ComponentDef].create(),
+            resources = vec.Vec[ResourceTypeDef].create(),
             actions = vec.Vec[ActionDef].create(),
         )
 
@@ -231,6 +261,13 @@ extending SchemaRegistry:
             unsafe: read(item).release()
             cindex += 1
         this.components.release()
+        var res_index: ptr_uint = 0
+        while res_index < this.resources.len():
+            let item = this.resources.get(res_index) else:
+                break
+            unsafe: read(item).release()
+            res_index += 1
+        this.resources.release()
         var aindex: ptr_uint = 0
         while aindex < this.actions.len():
             let item = this.actions.get(aindex) else:
@@ -252,6 +289,28 @@ extending SchemaRegistry:
             let item = this.components.get(index) else:
                 return null
             if unsafe: read(item).id.as_str().equal(id):
+                return item
+            index += 1
+        return null
+
+    public function find_resource_type(id: str) -> ptr[ResourceTypeDef]?:
+        var index: ptr_uint = 0
+        while index < this.resources.len():
+            let item = this.resources.get(index) else:
+                return null
+            if unsafe: read(item).id.as_str().equal(id):
+                return item
+            index += 1
+        return null
+
+    public function find_resource_field(resource_type_id: str, field_id: str) -> ptr[FieldDef]?:
+        let resource_type = this.find_resource_type(resource_type_id) else:
+            return null
+        var index: ptr_uint = 0
+        while index < unsafe: read(resource_type).fields.len():
+            let item = unsafe: read(resource_type).fields.get(index) else:
+                return null
+            if unsafe: read(item).id.as_str().equal(field_id):
                 return item
             index += 1
         return null
@@ -380,6 +439,10 @@ function field_value_to_json(item: value.FieldValue) -> json.JsonValue:
             return json.make_float(item.float_value)
         value.FieldKind.text:
             return json.make_string_copy(item.text_value.as_str())
+        value.FieldKind.reference:
+            var ref_obj = json.make_object()
+            ref_obj.set_string("$asset", item.text_value.as_str())
+            return ref_obj
     return json.make_null()
 
 
@@ -413,6 +476,22 @@ function parse_enum_choices(obj: ptr[json.JsonValue]) -> Result[vec.Vec[EnumChoi
     return Result[vec.Vec[EnumChoice], SchemaError].success(value = choices)
 
 
+function parse_reference_id(item: ptr[json.JsonValue]) -> Result[string.String, SchemaError]:
+    if not unsafe: read(item).is_object():
+        return schema_failure[string.String]("BOBA_TYPE", "expected asset reference object with $asset")
+    if unsafe: read(item).object_len() != 1:
+        return schema_failure[string.String]("BOBA_TYPE", "asset reference object must contain only $asset")
+    let asset_field = unsafe: read(item).get("$asset") else:
+        return schema_failure[string.String]("BOBA_TYPE", "asset reference requires $asset")
+    match unsafe: read(asset_field).as_string():
+        Option.some as parsed:
+            if parsed.value.len == 0:
+                return schema_failure[string.String]("BOBA_TYPE", "asset reference $asset must not be empty")
+            return Result[string.String, SchemaError].success(value = string.String.from_str(parsed.value))
+        Option.none:
+            return schema_failure[string.String]("BOBA_TYPE", "asset reference $asset must be a string")
+
+
 function parse_field_default(item: ptr[json.JsonValue], field: FieldDef) -> Result[value.FieldValue, SchemaError]:
     if field.kind == value.FieldKind.boolean:
         match unsafe: read(item).as_bool():
@@ -440,6 +519,12 @@ function parse_field_default(item: ptr[json.JsonValue], field: FieldDef) -> Resu
                 return Result[value.FieldValue, SchemaError].success(value = value.field_text(parsed.value))
             Option.none:
                 return schema_failure[value.FieldValue]("BOBA_SCHEMA_FIELD", "default type mismatch")
+    if field.kind == value.FieldKind.reference:
+        var ref_id = parse_reference_id(item) else as failure:
+            failure.release()
+            return schema_failure[value.FieldValue]("BOBA_SCHEMA_FIELD", "reference default type mismatch")
+        defer: ref_id.release()
+        return Result[value.FieldValue, SchemaError].success(value = value.field_reference(ref_id.as_str()))
     return schema_failure[value.FieldValue]("BOBA_SCHEMA_FIELD", "unsupported default kind")
 
 
@@ -461,6 +546,7 @@ function parse_field(obj: ptr[json.JsonValue]) -> Result[FieldDef, SchemaError]:
         label = string.String.create(),
         description = string.String.create(),
         units = string.String.create(),
+        reference_type_id = string.String.create(),
         kind = kind,
         has_min_int = false,
         min_int = 0,
@@ -493,6 +579,14 @@ function parse_field(obj: ptr[json.JsonValue]) -> Result[FieldDef, SchemaError]:
     field.persistent = try optional_bool(obj, "persistent", true)
     field.transient = try optional_bool(obj, "transient", false)
     field.sensitive = try optional_bool(obj, "sensitive", false)
+    if kind == value.FieldKind.reference:
+        field.reference_type_id.release()
+        field.reference_type_id = try require_string(obj, "reference_type")
+        if field.reference_type_id.len == 0:
+            return schema_failure[FieldDef]("BOBA_SCHEMA_FIELD", "reference field requires non-empty reference_type")
+    else:
+        if unsafe: read(obj).get("reference_type") != null:
+            return schema_failure[FieldDef]("BOBA_SCHEMA_FIELD", "reference_type applies only to reference fields")
     if kind == value.FieldKind.integer or kind == value.FieldKind.enum_:
         if unsafe: read(obj).get("min") != null:
             field.has_min_int = true
@@ -662,6 +756,65 @@ function parse_component(obj: ptr[json.JsonValue]) -> Result[ComponentDef, Schem
     return Result[ComponentDef, SchemaError].success(value = component)
 
 
+function parse_resource_type(obj: ptr[json.JsonValue]) -> Result[ResourceTypeDef, SchemaError]:
+    if not unsafe: read(obj).is_object():
+        return schema_failure[ResourceTypeDef]("BOBA_SCHEMA_FIELD", "resource type must be an object")
+    let id = try require_string(obj, "id")
+    let name = try require_string(obj, "name")
+    var resource_type = ResourceTypeDef(
+        id = id,
+        name = name,
+        label = string.String.create(),
+        description = string.String.create(),
+        version = 1,
+        fields = vec.Vec[FieldDef].create(),
+        source = SourceSpan.empty(),
+    )
+    var completed = false
+    defer:
+        if not completed:
+            resource_type.release()
+    resource_type.label.release()
+    resource_type.label = try optional_string(obj, "label", resource_type.name.as_str())
+    resource_type.description.release()
+    resource_type.description = try optional_string(obj, "description", "")
+    resource_type.version = int<-try optional_long(obj, "version", 1)
+    if resource_type.version < 1:
+        return schema_failure[ResourceTypeDef]("BOBA_SCHEMA_FIELD", "resource type version must be at least 1")
+    resource_type.source.release()
+    resource_type.source = try parse_source_span(obj, "source")
+    let fields_opt = unsafe: read(obj).get_array("fields") else:
+        return schema_failure[ResourceTypeDef]("BOBA_SCHEMA_FIELD", "resource type requires fields array")
+    var fields_array = fields_opt
+    var index: ptr_uint = 0
+    while index < unsafe: read(fields_array).array_len():
+        let item = unsafe: read(fields_array).array_get(index) else:
+            return schema_failure[ResourceTypeDef]("BOBA_SCHEMA_FIELD", "missing resource field entry")
+        var field = try parse_field(item)
+        match validate_parsed_field(field):
+            Option.some as issue:
+                field.release()
+                return Result[ResourceTypeDef, SchemaError].failure(error = issue.value)
+            Option.none:
+                pass
+        var duplicate = false
+        var check: ptr_uint = 0
+        while check < resource_type.fields.len():
+            let existing = resource_type.fields.get(check) else:
+                break
+            if unsafe: read(existing).id.as_str().equal(field.id.as_str()) or unsafe: read(existing).name.as_str().equal(field.name.as_str()):
+                duplicate = true
+                break
+            check += 1
+        if duplicate:
+            field.release()
+            return schema_failure[ResourceTypeDef]("BOBA_SCHEMA_DUPLICATE", "duplicate field id or binding name in resource type")
+        resource_type.fields.push(field)
+        index += 1
+    completed = true
+    return Result[ResourceTypeDef, SchemaError].success(value = resource_type)
+
+
 function parse_string_list_field(obj: ptr[json.JsonValue], key: str) -> Result[vec.Vec[string.String], SchemaError]:
     var result = vec.Vec[string.String].create()
     var completed = false
@@ -795,6 +948,61 @@ public function parse_descriptor(root: ptr[json.JsonValue]) -> Result[SchemaRegi
             return schema_failure[SchemaRegistry]("BOBA_SCHEMA_DUPLICATE", "duplicate component id")
         registry.components.push(component)
         index += 1
+    let resources_opt = unsafe: read(root).get_array("resources")
+    match resources_opt:
+        Option.some as resources_array:
+            var res_index: ptr_uint = 0
+            while res_index < unsafe: read(resources_array.value).array_len():
+                let item = unsafe: read(resources_array.value).array_get(res_index) else:
+                    return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "missing resource type entry")
+                var resource_type = try parse_resource_type(item)
+                var res_duplicate = false
+                var rcheck: ptr_uint = 0
+                while rcheck < registry.resources.len():
+                    let existing = registry.resources.get(rcheck) else:
+                        break
+                    if unsafe: read(existing).id.as_str().equal(resource_type.id.as_str()):
+                        res_duplicate = true
+                        break
+                    rcheck += 1
+                if res_duplicate:
+                    resource_type.release()
+                    return schema_failure[SchemaRegistry]("BOBA_SCHEMA_DUPLICATE", "duplicate resource type id")
+                registry.resources.push(resource_type)
+                res_index += 1
+        Option.none:
+            pass
+    # Validate reference field target types now that all resource types are known.
+    var check_comp_index: ptr_uint = 0
+    while check_comp_index < registry.components.len():
+        let comp_ptr = registry.components.get(check_comp_index) else:
+            break
+        let comp_fields = unsafe: read(comp_ptr).fields
+        var cf_index: ptr_uint = 0
+        while cf_index < comp_fields.len():
+            let field_ptr = comp_fields.get(cf_index) else:
+                break
+            let field = unsafe: read(field_ptr)
+            if field.kind == value.FieldKind.reference:
+                if registry.find_resource_type(field.reference_type_id.as_str()) == null:
+                    return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "reference field targets unknown resource type")
+            cf_index += 1
+        check_comp_index += 1
+    var check_res_index: ptr_uint = 0
+    while check_res_index < registry.resources.len():
+        let res_ptr = registry.resources.get(check_res_index) else:
+            break
+        let res_fields = unsafe: read(res_ptr).fields
+        var rf_index: ptr_uint = 0
+        while rf_index < res_fields.len():
+            let field_ptr = res_fields.get(rf_index) else:
+                break
+            let field = unsafe: read(field_ptr)
+            if field.kind == value.FieldKind.reference:
+                if registry.find_resource_type(field.reference_type_id.as_str()) == null:
+                    return schema_failure[SchemaRegistry]("BOBA_SCHEMA_FIELD", "resource reference field targets unknown resource type")
+            rf_index += 1
+        check_res_index += 1
     var ref_index: ptr_uint = 0
     while ref_index < registry.components.len():
         let comp_ptr = registry.components.get(ref_index) else:
@@ -912,6 +1120,11 @@ function check_value_against_field(component: ComponentDef, field: FieldDef, ite
         issue.message.release()
         issue.message = message
         return Option[ValidationIssue].some(value = issue)
+    if field.kind == value.FieldKind.reference and item.text_value.as_str().len == 0:
+        return Option[ValidationIssue].some(value = make_validation_issue(
+            "BOBA_TYPE",
+            "asset reference must not be empty",
+        ))
     if field.kind == value.FieldKind.integer:
         if field.has_min_int and item.int_value < field.min_int:
             return Option[ValidationIssue].some(value = range_issue(component, field, item.int_value))
@@ -993,11 +1206,134 @@ extending SchemaRegistry:
                         return Result[value.FieldValue, ValidationIssue].failure(
                             error = make_validation_issue("BOBA_TYPE", "expected text value"),
                         )
+            value.FieldKind.reference:
+                var ref_decoded = parse_reference_id(item) else as failure:
+                    var failure_msg = failure.message
+                    failure.code.release()
+                    return Result[value.FieldValue, ValidationIssue].failure(
+                        error = ValidationIssue(
+                            code = string.String.from_str("BOBA_TYPE"),
+                            message = failure_msg,
+                            has_actual_int = false,
+                            actual_int = 0,
+                            has_min = false,
+                            min_int = 0,
+                            has_max = false,
+                            max_int = 0,
+                        ),
+                    )
+                decoded = value.field_reference(ref_decoded.as_str())
+                ref_decoded.release()
         let issue_opt = check_value_against_field(unsafe: read(component), unsafe: read(field), decoded, require_editable)
         match issue_opt:
             Option.some as issue_payload:
                 decoded.release()
                 return Result[value.FieldValue, ValidationIssue].failure(error = issue_payload.value)
+            Option.none:
+                return Result[value.FieldValue, ValidationIssue].success(value = decoded)
+
+    public function check_resource_field_value(
+        resource_type_id: str,
+        field_id: str,
+        item: value.FieldValue,
+        require_editable: bool,
+    ) -> Option[ValidationIssue]:
+        let field_ptr = this.find_resource_field(resource_type_id, field_id) else:
+            return Option[ValidationIssue].some(value = make_validation_issue("BOBA_UNKNOWN_FIELD", "unknown resource field"))
+        let field = unsafe: read(field_ptr)
+        if require_editable and not field.editable:
+            return Option[ValidationIssue].some(value = make_validation_issue("BOBA_READ_ONLY_FIELD", "resource field is read-only"))
+        if not value_matches_kind(field.kind, item.kind):
+            var message = string.String.create()
+            message.append(field.label.as_str())
+            message.append(" expects ")
+            message.append(value.field_kind_name(field.kind))
+            message.append(".")
+            var issue = make_validation_issue("BOBA_TYPE", "")
+            issue.message.release()
+            issue.message = message
+            return Option[ValidationIssue].some(value = issue)
+        if field.kind == value.FieldKind.reference and item.text_value.as_str().len == 0:
+            return Option[ValidationIssue].some(value = make_validation_issue("BOBA_TYPE", "asset reference must not be empty"))
+        if field.kind == value.FieldKind.integer:
+            if field.has_min_int and item.int_value < field.min_int:
+                return Option[ValidationIssue].some(value = make_validation_issue("BOBA_RANGE", "value is below the declared range"))
+            if field.has_max_int and item.int_value > field.max_int:
+                return Option[ValidationIssue].some(value = make_validation_issue("BOBA_RANGE", "value exceeds the declared range"))
+        if field.kind == value.FieldKind.enum_:
+            if not enum_allows(field, item.int_value):
+                return Option[ValidationIssue].some(value = make_validation_issue("BOBA_ENUM_VALUE", "value is not one of the declared enum choices"))
+        if field.kind == value.FieldKind.floating:
+            if field.has_min_float and item.float_value < field.min_float:
+                return Option[ValidationIssue].some(value = make_validation_issue("BOBA_RANGE", "value is below the declared range"))
+            if field.has_max_float and item.float_value > field.max_float:
+                return Option[ValidationIssue].some(value = make_validation_issue("BOBA_RANGE", "value exceeds the declared range"))
+        return Option[ValidationIssue].none()
+
+    public function decode_field_value_for_resource(
+        resource_type_id: str,
+        field_id: str,
+        item: ptr[json.JsonValue],
+        require_editable: bool,
+    ) -> Result[value.FieldValue, ValidationIssue]:
+        let field_ptr = this.find_resource_field(resource_type_id, field_id) else:
+            return Result[value.FieldValue, ValidationIssue].failure(
+                error = make_validation_issue("BOBA_UNKNOWN_FIELD", "unknown resource field"),
+            )
+        let field = unsafe: read(field_ptr)
+        var decoded: value.FieldValue
+        match field.kind:
+            value.FieldKind.boolean:
+                match unsafe: read(item).as_bool():
+                    Option.some as parsed:
+                        decoded = value.field_bool(parsed.value)
+                    Option.none:
+                        return Result[value.FieldValue, ValidationIssue].failure(
+                            error = make_validation_issue("BOBA_TYPE", "expected boolean value"),
+                        )
+            value.FieldKind.integer:
+                match unsafe: read(item).as_int():
+                    Option.some as parsed:
+                        decoded = value.field_int(parsed.value)
+                    Option.none:
+                        return Result[value.FieldValue, ValidationIssue].failure(
+                            error = make_validation_issue("BOBA_TYPE", "expected integer value"),
+                        )
+            value.FieldKind.enum_:
+                match unsafe: read(item).as_int():
+                    Option.some as parsed:
+                        decoded = value.field_enum(parsed.value)
+                    Option.none:
+                        return Result[value.FieldValue, ValidationIssue].failure(
+                            error = make_validation_issue("BOBA_TYPE", "expected enum integer value"),
+                        )
+            value.FieldKind.floating:
+                if unsafe: read(item).kind != json.JsonKind.float_:
+                    return Result[value.FieldValue, ValidationIssue].failure(
+                        error = make_validation_issue("BOBA_TYPE", "expected floating value"),
+                    )
+                decoded = value.field_float(unsafe: read(item).float_value)
+            value.FieldKind.text:
+                match unsafe: read(item).as_string():
+                    Option.some as parsed:
+                        decoded = value.field_text(parsed.value)
+                    Option.none:
+                        return Result[value.FieldValue, ValidationIssue].failure(
+                            error = make_validation_issue("BOBA_TYPE", "expected text value"),
+                        )
+            value.FieldKind.reference:
+                var ref_decoded = parse_reference_id(item) else as failure:
+                    var failure_msg = failure.message
+                    failure.code.release()
+                    var ref_issue = make_validation_issue("BOBA_TYPE", failure_msg.as_str())
+                    failure_msg.release()
+                    return Result[value.FieldValue, ValidationIssue].failure(error = ref_issue)
+                decoded = value.field_reference(ref_decoded.as_str())
+                ref_decoded.release()
+        match this.check_resource_field_value(resource_type_id, field_id, decoded, require_editable):
+            Option.some as issue:
+                decoded.release()
+                return Result[value.FieldValue, ValidationIssue].failure(error = issue.value)
             Option.none:
                 return Result[value.FieldValue, ValidationIssue].success(value = decoded)
 
@@ -1061,6 +1397,8 @@ function build_field_save_json(field: FieldDef) -> json.JsonValue:
     var obj = json.make_object()
     obj.set_string("id", field.id.as_str())
     obj.set_string("kind", value.field_kind_name(field.kind))
+    if field.kind == value.FieldKind.reference:
+        obj.set_string("reference_type", field.reference_type_id.as_str())
     if field.has_min_int:
         obj.set_int("min", field.min_int)
     if field.has_max_int:
@@ -1122,13 +1460,13 @@ function sort_int_array(array_value: ref[json.JsonValue]) -> void:
         i += 1
 
 
-function build_component_fields_json(component: ComponentDef, bindings: bool) -> json.JsonValue:
+function build_fields_json(fields: vec.Vec[FieldDef], bindings: bool) -> json.JsonValue:
     var array_value = json.make_array()
     var keys = vec.Vec[string.String].create()
     defer: keys.release()
     var index: ptr_uint = 0
-    while index < component.fields.len():
-        let item = component.fields.get(index) else:
+    while index < fields.len():
+        let item = fields.get(index) else:
             break
         keys.push(string.String.from_str(unsafe: read(item).id.as_str()))
         index += 1
@@ -1146,7 +1484,7 @@ function build_component_fields_json(component: ComponentDef, bindings: bool) ->
         let index_ptr = indices.get(out_index) else:
             break
         let field_index = unsafe: read(index_ptr)
-        let field_ptr = component.fields.get(field_index) else:
+        let field_ptr = fields.get(field_index) else:
             break
         let field = unsafe: read(field_ptr)
         var obj = json.make_object()
@@ -1155,6 +1493,8 @@ function build_component_fields_json(component: ComponentDef, bindings: bool) ->
             obj.set_string("name", field.name.as_str())
             obj.set_bool("editable", field.editable)
         obj.set_string("kind", value.field_kind_name(field.kind))
+        if field.kind == value.FieldKind.reference:
+            obj.set_string("reference_type", field.reference_type_id.as_str())
         if field.has_min_int:
             obj.set_int("min", field.min_int)
         if field.has_max_int:
@@ -1218,10 +1558,46 @@ function build_save_schema_json(registry: SchemaRegistry) -> json.JsonValue:
         obj.set_bool("custom_validation", comp.custom_validation)
         obj.set("requires", string_vec_to_json(comp.requires))
         obj.set("conflicts", string_vec_to_json(comp.conflicts))
-        obj.set("fields", build_component_fields_json(comp, false))
+        obj.set("fields", build_fields_json(comp.fields, false))
         comps.push(obj)
         out_index += 1
     root.set("components", comps)
+    var res_arr = json.make_array()
+    var res_keys = vec.Vec[string.String].create()
+    defer: res_keys.release()
+    var res_i: ptr_uint = 0
+    while res_i < registry.resources.len():
+        let item = registry.resources.get(res_i) else:
+            break
+        res_keys.push(string.String.from_str(unsafe: read(item).id.as_str()))
+        res_i += 1
+    var res_indices = vec.Vec[ptr_uint].create()
+    defer: res_indices.release()
+    append_sorted_indices(ref_of(res_indices), res_keys)
+    var rk: ptr_uint = 0
+    while rk < res_keys.len():
+        let kp = res_keys.get(rk) else:
+            break
+        unsafe: read(kp).release()
+        rk += 1
+    var out_res_i: ptr_uint = 0
+    while out_res_i < res_indices.len():
+        let index_ptr = res_indices.get(out_res_i) else:
+            break
+        let res_ptr = registry.resources.get(unsafe: read(index_ptr)) else:
+            break
+        let res_def = unsafe: read(res_ptr)
+        var obj = json.make_object()
+        obj.set_string("id", res_def.id.as_str())
+        obj.set_string("name", res_def.name.as_str())
+        obj.set_int("version", long<-res_def.version)
+        obj.set("fields", build_fields_json(res_def.fields, false))
+        res_arr.push(obj)
+        out_res_i += 1
+    if res_arr.array_len() > 0:
+        root.set("resources", res_arr)
+    else:
+        res_arr.release()
     return root
 
 
@@ -1282,7 +1658,7 @@ function build_runner_bindings_json(
         obj.set_bool("custom_validation", comp.custom_validation)
         obj.set("requires", string_vec_to_json(comp.requires))
         obj.set("conflicts", string_vec_to_json(comp.conflicts))
-        obj.set("fields", build_component_fields_json(comp, true))
+        obj.set("fields", build_fields_json(comp.fields, true))
         comps.push(obj)
         out_index += 1
     root.set("components", comps)

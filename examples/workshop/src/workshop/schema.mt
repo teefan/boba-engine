@@ -1,6 +1,10 @@
+import std.string as string
+
 ## Workshop component declarations and authoring attributes.
 
 public attribute[struct] boba_component(id: str, description: str, label: str, version: int, custom_validation: bool)
+public attribute[struct] boba_resource(id: str, description: str, label: str, version: int)
+public attribute[field] boba_resource_ref(type_id: str)
 public attribute[field] boba_field(id: str, label: str, description: str, units: str)
 public attribute[field] boba_range(min: int, max: int)
 public attribute[field] boba_editable(enabled: bool)
@@ -52,6 +56,43 @@ public struct Recipe:
     @[boba_editable(enabled = false)]
     @[boba_default_int(value = 1)]
     output_planks: int
+
+
+
+## Reusable recipe definition resource.
+@[boba_resource(id = "workshop.recipe_definition", description = "Reusable crafting recipe values.", label = "Recipe Definition", version = 1)]
+public struct RecipeDefinition:
+    @[boba_field(id = "recipe.wood_cost", label = "Wood Cost", description = "Wood consumed by one craft.")]
+    @[boba_range(min = 1, max = 10)]
+    @[boba_editable(enabled = true)]
+    @[boba_default_int(value = 2)]
+    wood_cost: int
+    @[boba_field(id = "recipe.duration_ticks", label = "Duration Ticks", description = "Ticks required to finish one craft.")]
+    @[boba_range(min = 1, max = 10)]
+    @[boba_editable(enabled = true)]
+    @[boba_default_int(value = 2)]
+    duration_ticks: int
+    @[boba_field(id = "recipe.output_planks", label = "Output Planks", description = "Planks produced when a craft completes.")]
+    @[boba_range(min = 1, max = 10)]
+    @[boba_editable(enabled = true)]
+    @[boba_default_int(value = 1)]
+    output_planks: int
+
+## Reusable catalog entry resource referencing another resource.
+@[boba_resource(id = "workshop.catalog_entry", description = "Catalog entry pointing to a recipe definition.", label = "Catalog Entry", version = 1)]
+public struct CatalogEntryDefinition:
+    @[boba_field(id = "catalog.recipe", label = "Recipe", description = "Referenced recipe definition asset.")]
+    @[boba_resource_ref(type_id = "workshop.recipe_definition")]
+    @[boba_editable(enabled = true)]
+    recipe: string.String
+
+## Resource-backed station recipe binding.
+@[boba_component(id = "workshop.recipe_binding", description = "Reference to a reusable recipe definition resource.", label = "Recipe Binding", version = 1, custom_validation = true)]
+public struct RecipeBinding:
+    @[boba_field(id = "binding.recipe", label = "Recipe", description = "Recipe definition asset reference.")]
+    @[boba_resource_ref(type_id = "workshop.recipe_definition")]
+    @[boba_editable(enabled = true)]
+    recipe: string.String
 
 ## Production queue and active craft progress.
 @[boba_component(id = "workshop.production_queue", description = "Ordered production queue and active craft progress.", label = "Production Queue", version = 1, custom_validation = true)]

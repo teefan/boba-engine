@@ -462,6 +462,7 @@ public function parse_mtc_parse_output(
     var components = json.make_array()
     var actions = json.make_array()
     root.set("components", components)
+    root.set("resources", json.make_array())
     root.set("actions", actions)
     root.set_string("schema", "mtc.inspect.v1")
     root.set_string("analysis_path", source_path)
@@ -477,6 +478,7 @@ public function parse_mtc_parse_output(
         pending_top.release()
         pending_field.release()
     var has_current_component = false
+    var current_is_resource = false
     var current_component_index: ptr_uint = 0
     var in_function = false
     var line_start: ptr_uint = 0
@@ -509,7 +511,15 @@ public function parse_mtc_parse_output(
                     if name_part.len == 0:
                         release_pending(ref_of(pending_top))
                         return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "struct declaration is missing a name")
-                    if pending_has_attr(ref_of(pending_top), "boba_component"):
+                    var has_component_attr = pending_has_attr(ref_of(pending_top), "boba_component")
+                    var has_resource_attr = pending_has_attr(ref_of(pending_top), "boba_resource")
+                    if has_component_attr and has_resource_attr:
+                        release_pending(ref_of(pending_top))
+                        return compile_failure[json.JsonValue](
+                            "BOBA_ATTRIBUTE_ARGUMENT",
+                            "struct cannot declare both boba_component and boba_resource",
+                        )
+                    if has_component_attr:
                         var comp_obj = json.make_object()
                         comp_obj.set_string("name", name_part)
                         comp_obj.set("attributes", drain_attributes_array(ref_of(pending_top)))
@@ -521,6 +531,21 @@ public function parse_mtc_parse_output(
                             return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "components array missing")
                         current_component_index = unsafe: read(comps_ptr).array_len()
                         unsafe: read(comps_ptr).push(comp_obj)
+                        current_is_resource = false
+                        has_current_component = true
+                    else if has_resource_attr:
+                        var res_obj = json.make_object()
+                        res_obj.set_string("name", name_part)
+                        res_obj.set("attributes", drain_attributes_array(ref_of(pending_top)))
+                        res_obj.set("fields", json.make_array())
+                        res_obj.set("source", source_object(source_path))
+                        let resources_opt = unsafe: read(ptr_of(root)).get_array("resources")
+                        let resources_ptr = resources_opt else:
+                            res_obj.release()
+                            return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "resources array missing")
+                        current_component_index = unsafe: read(resources_ptr).array_len()
+                        unsafe: read(resources_ptr).push(res_obj)
+                        current_is_resource = true
                         has_current_component = true
                     else:
                         release_pending(ref_of(pending_top))
@@ -570,11 +595,12 @@ public function parse_mtc_parse_output(
                                     message.append(field_name)
                                     message.append("'")
                                     return compile_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", message.as_str())
-                                let comps_opt = unsafe: read(ptr_of(root)).get_array("components")
+                                let array_name = if current_is_resource: "resources" else: "components"
+                                let comps_opt = unsafe: read(ptr_of(root)).get_array(array_name)
                                 let comps_ptr = comps_opt else:
-                                    return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "components array missing")
+                                    return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "declaration array missing")
                                 let comp_ptr = unsafe: read(comps_ptr).array_get(current_component_index) else:
-                                    return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "component declaration lost")
+                                    return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "declaration lost")
                                 let fields_opt = unsafe: read(comp_ptr).get_array("fields")
                                 let fields_ptr = fields_opt else:
                                     return compile_failure[json.JsonValue]("BOBA_COMPILER_PARSE_FAILED", "component fields array missing")
@@ -1008,6 +1034,413 @@ function read_flag_attribute(
 function descriptor_failure[T](code: str, message: str) -> Result[T, errors.RuntimeError]:
     return Result[T, errors.RuntimeError].failure(error = errors.make_runtime_error(code, message))
 
+function convert_resource_declarations(
+    declarations: ptr[json.JsonValue],
+    fallback_source_path: str,
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    var out_resources = json.make_array()
+    var completed = false
+    defer:
+        if not completed:
+            out_resources.release()
+    let decl_resources_opt = unsafe: read(declarations).get_array("resources")
+    match decl_resources_opt:
+        Option.none:
+            completed = true
+            return Result[json.JsonValue, errors.RuntimeError].success(value = out_resources)
+        Option.some as dr:
+            var rindex: ptr_uint = 0
+            while rindex < unsafe: read(dr.value).array_len():
+                let decl_res = unsafe: read(dr.value).array_get(rindex) else:
+                    break
+                if not unsafe: read(decl_res).is_object():
+                    return descriptor_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "resource declaration must be an object")
+                let attrs_ptr = unsafe: read(decl_res).get_array("attributes") else:
+                    rindex += 1
+                    continue
+                let res_attr_opt = attr_find(attrs_ptr, "boba_resource")
+                let res_attr = res_attr_opt else:
+                    rindex += 1
+                    continue
+                var allowed_res = array[str, 4]("id", "description", "label", "version")
+                match validate_attr_args(res_attr, "boba_resource", allowed_res.as_span()):
+                    Option.some as issue:
+                        return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                    Option.none:
+                        pass
+                var res_id = string.String.create()
+                defer: res_id.release()
+                var has_id = false
+                match read_attr_string(res_attr, "id", ref_of(has_id), ref_of(res_id)):
+                    Option.some as issue:
+                        return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                    Option.none:
+                        pass
+                if not has_id or res_id.len() == 0:
+                    return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_MISSING", "resource declaration requires @[boba_resource(id = \"...\")]")
+                var duplicate = false
+                var check: ptr_uint = 0
+                while check < out_resources.array_len():
+                    let existing = out_resources.array_get(check) else:
+                        break
+                    match unsafe: read(existing).get_string("id"):
+                        Option.some as existing_id:
+                            if existing_id.value.equal(res_id.as_str()):
+                                duplicate = true
+                        Option.none:
+                            pass
+                    check += 1
+                if duplicate:
+                    return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_DUPLICATE", "duplicate resource type id")
+                var res_name = string_or_from_object(decl_res, "name", "")
+                defer: res_name.release()
+                if res_name.len == 0:
+                    return descriptor_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "resource declaration lacks name")
+                var res_label = string.String.create()
+                defer: res_label.release()
+                var has_label = false
+                match read_attr_string(res_attr, "label", ref_of(has_label), ref_of(res_label)):
+                    Option.some as issue:
+                        return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                    Option.none:
+                        pass
+                if not has_label:
+                    res_label.assign(res_name.as_str())
+                var res_desc = string.String.create()
+                defer: res_desc.release()
+                var has_desc = false
+                match read_attr_string(res_attr, "description", ref_of(has_desc), ref_of(res_desc)):
+                    Option.some as issue:
+                        return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                    Option.none:
+                        pass
+                var res_version: long = 1
+                var has_version = false
+                match read_attr_int(res_attr, "version", ref_of(has_version), ref_of(res_version)):
+                    Option.some as issue:
+                        return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                    Option.none:
+                        pass
+                if res_version < 1:
+                    return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "resource version must be >= 1")
+                var out_res = json.make_object()
+                var res_pushed = false
+                defer:
+                    if not res_pushed:
+                        out_res.release()
+                out_res.set_string("id", res_id.as_str())
+                out_res.set_string("name", res_name.as_str())
+                out_res.set_string("label", res_label.as_str())
+                out_res.set_string("description", res_desc.as_str())
+                out_res.set_int("version", res_version)
+                out_res.set("source", copy_source(decl_res, fallback_source_path))
+                var out_fields = json.make_array()
+                var fields_pushed = false
+                defer:
+                    if not fields_pushed:
+                        out_fields.release()
+                let decl_fields_opt = unsafe: read(decl_res).get_array("fields")
+                match decl_fields_opt:
+                    Option.some as df:
+                        var findex: ptr_uint = 0
+                        while findex < unsafe: read(df.value).array_len():
+                            let decl_field = unsafe: read(df.value).array_get(findex) else:
+                                break
+                            let f_attrs_opt = unsafe: read(decl_field).get_array("attributes")
+                            let f_attrs = f_attrs_opt else:
+                                return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_MISSING", "resource field lacks attributes")
+                            let field_attr_opt = attr_find(f_attrs, "boba_field")
+                            let field_attr = field_attr_opt else:
+                                return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_MISSING", "resource field lacks @[boba_field(id)]")
+                            var allowed_field = array[str, 4]("id", "label", "description", "units")
+                            match validate_attr_args(field_attr, "boba_field", allowed_field.as_span()):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var field_id = string.String.create()
+                            defer: field_id.release()
+                            var has_field_id = false
+                            match read_attr_string(field_attr, "id", ref_of(has_field_id), ref_of(field_id)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            if not has_field_id or field_id.len() == 0:
+                                return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_field requires non-empty id")
+                            var duplicate_field = false
+                            var check_f: ptr_uint = 0
+                            while check_f < out_fields.array_len():
+                                let ef = out_fields.array_get(check_f) else:
+                                    break
+                                match unsafe: read(ef).get_string("id"):
+                                    Option.some as eid:
+                                        if eid.value.equal(field_id.as_str()):
+                                            duplicate_field = true
+                                    Option.none:
+                                        pass
+                                check_f += 1
+                            if duplicate_field:
+                                return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_DUPLICATE", "duplicate resource field id")
+                            var field_name = string_or_from_object(decl_field, "name", "")
+                            defer: field_name.release()
+                            if field_name.len == 0:
+                                return descriptor_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "resource field lacks name")
+                            var field_kind = string.String.create()
+                            defer: field_kind.release()
+                            match unsafe: read(decl_field).get_string("kind"):
+                                Option.some as kv:
+                                    field_kind.append(kv.value)
+                                Option.none:
+                                    match unsafe: read(decl_field).get_string("type"):
+                                        Option.some as tv:
+                                            let mapped = field_kind_from_type_name(tv.value) else:
+                                                return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "unsupported resource field type")
+                                            field_kind.append(mapped)
+                                        Option.none:
+                                            return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "resource field lacks kind")
+                            var reference_type_id = string.String.create()
+                            defer: reference_type_id.release()
+                            let ref_attr_opt = attr_find(f_attrs, "boba_resource_ref")
+                            match ref_attr_opt:
+                                Option.some as ref_attr:
+                                    var allowed_ref = array[str, 1]("type_id")
+                                    match validate_attr_args(ref_attr.value, "boba_resource_ref", allowed_ref.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_ref_type = false
+                                    match read_attr_string(ref_attr.value, "type_id", ref_of(has_ref_type), ref_of(reference_type_id)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_ref_type or reference_type_id.len() == 0:
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_resource_ref requires non-empty type")
+                                    if not field_kind.as_str().equal("text"):
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_resource_ref applies only to text-typed ID fields")
+                                    field_kind.release()
+                                    field_kind = string.String.from_str("reference")
+                                Option.none:
+                                    pass
+                            if not (field_kind.as_str().equal("boolean") or field_kind.as_str().equal("integer") or field_kind.as_str().equal("float") or field_kind.as_str().equal("text") or field_kind.as_str().equal("enum") or field_kind.as_str().equal("reference")):
+                                return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "unsupported resource field kind")
+                            var field_label = string.String.create()
+                            defer: field_label.release()
+                            var has_flabel = false
+                            match read_attr_string(field_attr, "label", ref_of(has_flabel), ref_of(field_label)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            if not has_flabel:
+                                field_label.assign(field_id.as_str())
+                            var field_desc = string.String.create()
+                            defer: field_desc.release()
+                            var has_fdesc = false
+                            match read_attr_string(field_attr, "description", ref_of(has_fdesc), ref_of(field_desc)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var field_units = string.String.create()
+                            defer: field_units.release()
+                            var has_funits = false
+                            match read_attr_string(field_attr, "units", ref_of(has_funits), ref_of(field_units)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var field_editable = true
+                            let editable_attr = attr_find(f_attrs, "boba_editable")
+                            match editable_attr:
+                                Option.some as ea:
+                                    var allowed_ed = array[str, 1]("enabled")
+                                    match validate_attr_args(ea.value, "boba_editable", allowed_ed.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_ed = false
+                                    match read_attr_bool(ea.value, "enabled", ref_of(has_ed), ref_of(field_editable)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_ed:
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_editable requires enabled")
+                                Option.none:
+                                    pass
+                            var field_persistent = true
+                            match read_flag_attribute(f_attrs, "boba_persistent", ref_of(field_persistent)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var field_transient = false
+                            match read_flag_attribute(f_attrs, "boba_transient", ref_of(field_transient)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var field_sensitive = false
+                            match read_flag_attribute(f_attrs, "boba_sensitive", ref_of(field_sensitive)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var out_field = json.make_object()
+                            var field_pushed = false
+                            defer:
+                                if not field_pushed:
+                                    out_field.release()
+                            out_field.set_string("id", field_id.as_str())
+                            out_field.set_string("name", field_name.as_str())
+                            out_field.set_string("label", field_label.as_str())
+                            out_field.set_string("description", field_desc.as_str())
+                            if field_units.len() > 0:
+                                out_field.set_string("units", field_units.as_str())
+                            out_field.set_string("kind", field_kind.as_str())
+                            if field_kind.as_str().equal("reference"):
+                                out_field.set_string("reference_type", reference_type_id.as_str())
+                            out_field.set_bool("editable", field_editable)
+                            out_field.set_bool("persistent", field_persistent)
+                            out_field.set_bool("transient", field_transient)
+                            out_field.set_bool("sensitive", field_sensitive)
+                            let range_attr = attr_find(f_attrs, "boba_range")
+                            match range_attr:
+                                Option.some as ra:
+                                    var allowed_range = array[str, 2]("min", "max")
+                                    match validate_attr_args(ra.value, "boba_range", allowed_range.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_min = false
+                                    var has_max = false
+                                    var min_value: long = 0
+                                    var max_value: long = 0
+                                    match read_attr_int(ra.value, "min", ref_of(has_min), ref_of(min_value)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    match read_attr_int(ra.value, "max", ref_of(has_max), ref_of(max_value)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_min or not has_max or min_value > max_value:
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_range requires valid min and max")
+                                    if not (field_kind.as_str().equal("integer") or field_kind.as_str().equal("enum") or field_kind.as_str().equal("float")):
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_range applies only to numeric fields")
+                                    out_field.set_int("min", min_value)
+                                    out_field.set_int("max", max_value)
+                                Option.none:
+                                    pass
+                            if field_kind.as_str().equal("enum"):
+                                let decl_choices = unsafe: read(decl_field).get("choices")
+                                if decl_choices != null:
+                                    out_field.set("choices", unsafe: read(decl_choices).clone())
+                            var default_value = json.make_null()
+                            var default_has = false
+                            let d_int = attr_find(f_attrs, "boba_default_int")
+                            match d_int:
+                                Option.some as da:
+                                    var allowed_di = array[str, 1]("value")
+                                    match validate_attr_args(da.value, "boba_default_int", allowed_di.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_dv = false
+                                    var dv: long = 0
+                                    match read_attr_int(da.value, "value", ref_of(has_dv), ref_of(dv)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_dv or not field_kind.as_str().equal("integer"):
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "invalid integer default")
+                                    default_value = json.make_int(dv)
+                                    default_has = true
+                                Option.none:
+                                    pass
+                            let d_bool = attr_find(f_attrs, "boba_default_bool")
+                            match d_bool:
+                                Option.some as da:
+                                    var allowed_db = array[str, 1]("value")
+                                    match validate_attr_args(da.value, "boba_default_bool", allowed_db.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_dv = false
+                                    var dv = false
+                                    match read_attr_bool(da.value, "value", ref_of(has_dv), ref_of(dv)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_dv or not field_kind.as_str().equal("boolean"):
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "invalid boolean default")
+                                    default_value = json.make_bool(dv)
+                                    default_has = true
+                                Option.none:
+                                    pass
+                            let d_text = attr_find(f_attrs, "boba_default_text")
+                            match d_text:
+                                Option.some as da:
+                                    var allowed_dt = array[str, 1]("value")
+                                    match validate_attr_args(da.value, "boba_default_text", allowed_dt.as_span()):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    var has_dv = false
+                                    var dv = string.String.create()
+                                    defer: dv.release()
+                                    match read_attr_string(da.value, "value", ref_of(has_dv), ref_of(dv)):
+                                        Option.some as issue:
+                                            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                        Option.none:
+                                            pass
+                                    if not has_dv:
+                                        return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "invalid text default")
+                                    if field_kind.as_str().equal("reference"):
+                                        if dv.len == 0:
+                                            return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "reference default must not be empty")
+                                        var ref_default = json.make_object()
+                                        ref_default.set_string("$asset", dv.as_str())
+                                        default_value = ref_default
+                                        default_has = true
+                                    else if field_kind.as_str().equal("text"):
+                                        default_value = json.make_string_copy(dv.as_str())
+                                        default_has = true
+                                    else:
+                                        return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "text default does not match field kind")
+                                Option.none:
+                                    pass
+                            if default_has:
+                                out_field.set("default", default_value)
+                            else:
+                                default_value.release()
+                            out_field.set("source", copy_source(decl_field, fallback_source_path))
+                            out_fields.push(out_field)
+                            field_pushed = true
+                            findex += 1
+                    Option.none:
+                        pass
+                out_res.set("fields", out_fields)
+                fields_pushed = true
+                out_resources.push(out_res)
+                res_pushed = true
+                rindex += 1
+    completed = true
+    return Result[json.JsonValue, errors.RuntimeError].success(value = out_resources)
+
+
 public function descriptor_from_declarations(
     declarations: ptr[json.JsonValue],
     project_id: str,
@@ -1282,7 +1715,32 @@ public function descriptor_from_declarations(
                                     field_kind.append(mapped)
                                 Option.none:
                                     return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "field declaration lacks kind")
-                    if not (field_kind.as_str().equal("boolean") or field_kind.as_str().equal("integer") or field_kind.as_str().equal("float") or field_kind.as_str().equal("text") or field_kind.as_str().equal("enum")):
+                    var reference_type_id = string.String.create()
+                    defer: reference_type_id.release()
+                    let ref_attr_opt = attr_find(f_attrs, "boba_resource_ref")
+                    match ref_attr_opt:
+                        Option.some as ref_attr:
+                            var allowed_ref = array[str, 1]("type_id")
+                            match validate_attr_args(ref_attr.value, "boba_resource_ref", allowed_ref.as_span()):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            var has_ref_type = false
+                            match read_attr_string(ref_attr.value, "type_id", ref_of(has_ref_type), ref_of(reference_type_id)):
+                                Option.some as issue:
+                                    return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+                                Option.none:
+                                    pass
+                            if not has_ref_type or reference_type_id.len() == 0:
+                                return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_resource_ref requires non-empty type")
+                            if not field_kind.as_str().equal("text"):
+                                return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_resource_ref applies only to text-typed ID fields")
+                            field_kind.release()
+                            field_kind = string.String.from_str("reference")
+                        Option.none:
+                            pass
+                    if not (field_kind.as_str().equal("boolean") or field_kind.as_str().equal("integer") or field_kind.as_str().equal("float") or field_kind.as_str().equal("text") or field_kind.as_str().equal("enum") or field_kind.as_str().equal("reference")):
                         var message = string.String.create()
                         defer: message.release()
                         message.append("incompatible field type '")
@@ -1384,6 +1842,8 @@ public function descriptor_from_declarations(
                     if field_units.len() > 0:
                         out_field.set_string("units", field_units.as_str())
                     out_field.set_string("kind", field_kind.as_str())
+                    if field_kind.as_str().equal("reference"):
+                        out_field.set_string("reference_type", reference_type_id.as_str())
                     out_field.set_bool("editable", field_editable)
                     out_field.set_bool("persistent", field_persistent)
                     out_field.set_bool("transient", field_transient)
@@ -1499,12 +1959,22 @@ public function descriptor_from_declarations(
                                     pass
                             if not has_dv:
                                 return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "boba_default_text requires value")
-                            if not field_kind.as_str().equal("text"):
-                                return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "text default does not match field kind")
-                            default_value.release()
-                            default_value = json.make_string_copy(dv.as_str())
-                            default_has = true
-                            default_count += 1
+                            if field_kind.as_str().equal("reference"):
+                                if dv.len == 0:
+                                    return descriptor_failure[json.JsonValue]("BOBA_ATTRIBUTE_ARGUMENT", "reference default must not be empty")
+                                var ref_default = json.make_object()
+                                ref_default.set_string("$asset", dv.as_str())
+                                default_value.release()
+                                default_value = ref_default
+                                default_has = true
+                                default_count += 1
+                            else:
+                                if not field_kind.as_str().equal("text"):
+                                    return descriptor_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "text default does not match field kind")
+                                default_value.release()
+                                default_value = json.make_string_copy(dv.as_str())
+                                default_has = true
+                                default_count += 1
                         Option.none:
                             pass
                     if default_count > 1:
@@ -1655,6 +2125,11 @@ public function descriptor_from_declarations(
     else:
         out_actions.release()
         actions_attached = true
+    var converted_resources = try convert_resource_declarations(declarations, fallback_source_path)
+    if converted_resources.array_len() > 0:
+        root.set("resources", converted_resources)
+    else:
+        converted_resources.release()
     completed = true
     return Result[json.JsonValue, errors.RuntimeError].success(value = root)
 
@@ -1750,6 +2225,20 @@ function collect_legacy_declarations_recursive(
                 i += 1
         Option.none:
             pass
+    let out_resources_opt = unsafe: read(output_root).get_array("resources")
+    let out_resources = out_resources_opt else:
+        return descriptor_failure[bool]("BOBA_INTERNAL", "output resources missing")
+    let decl_resources_opt = unsafe: read(ptr_of(declarations)).get_array("resources")
+    match decl_resources_opt:
+        Option.some as rp:
+            var ri: ptr_uint = 0
+            while ri < unsafe: read(rp.value).array_len():
+                let item = unsafe: read(rp.value).array_get(ri) else:
+                    break
+                unsafe: read(out_resources).push(unsafe: read(item).clone())
+                ri += 1
+        Option.none:
+            pass
     let out_actions_opt = unsafe: read(output_root).get_array("actions")
     let out_actions = out_actions_opt else:
         return descriptor_failure[bool]("BOBA_INTERNAL", "output actions missing")
@@ -1831,6 +2320,7 @@ public function load_legacy_declarations(
         if not completed:
             output_root.release()
     output_root.set("components", json.make_array())
+    output_root.set("resources", json.make_array())
     output_root.set("actions", json.make_array())
     output_root.set_string("schema", "mtc.inspect.v1")
     var visited = vec.Vec[string.String].create()

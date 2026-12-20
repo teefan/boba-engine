@@ -12,6 +12,7 @@ import std.vec as vec
 import boba.runtime.errors as errors
 import boba.runtime.events as events
 import boba.runtime.json as json_mod
+import boba.runtime.resource as resource_mod
 import boba.runtime.rng as rng_mod
 import boba.runtime.scene as scene_mod
 import boba.runtime.schema as schema_mod
@@ -178,6 +179,7 @@ public struct WorldSnapshot:
     rng_algorithm: string.String
     rng_state: ulong
     rng_increment: ulong
+    resources_fingerprint: string.String
     nodes: vec.Vec[SnapshotNode]
 
 
@@ -223,6 +225,7 @@ extending WorldSnapshot:
             index += 1
         this.nodes.release()
         this.rng_algorithm.release()
+        this.resources_fingerprint.release()
 
     public function find_node_index(id: str) -> Option[ptr_uint]:
         var index: ptr_uint = 0
@@ -261,6 +264,8 @@ public struct World:
     deferred_components: vec.Vec[DeferredComponentChange]
     deferred_transforms: vec.Vec[DeferredTransformChange]
     deferred_sets: vec.Vec[DeferredSet]
+    resources: resource_mod.ResourceCatalog
+    resources_fingerprint: string.String
     schema: ptr[schema_mod.SchemaRegistry]?
 
 
@@ -509,6 +514,8 @@ extending World:
             deferred_components = vec.Vec[DeferredComponentChange].create(),
             deferred_transforms = vec.Vec[DeferredTransformChange].create(),
             deferred_sets = vec.Vec[DeferredSet].create(),
+            resources = resource_mod.ResourceCatalog.create(),
+            resources_fingerprint = string.String.create(),
             schema = schema_ptr,
         )
 
@@ -579,6 +586,12 @@ extending World:
         this.deferred_sets.release()
         this.slot_seen.release()
         this.entities.release()
+        this.resources.release()
+        this.resources_fingerprint.release()
+
+    public editable function set_resources_fingerprint(fingerprint: str) -> void:
+        this.resources_fingerprint.clear()
+        this.resources_fingerprint.append(fingerprint)
 
     public editable function set_tick(tick_value: long) -> void:
         this.tick = tick_value
@@ -588,6 +601,65 @@ extending World:
 
     public function schema_ptr() -> ptr[schema_mod.SchemaRegistry]?:
         return this.schema
+
+    public editable function attach_resource_catalog(catalog: ptr[resource_mod.ResourceCatalog]) -> Result[bool, errors.RuntimeError]:
+        let registry = this.schema else:
+            return Result[bool, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_SCHEMA_MISSING", "world has no schema registry"),
+            )
+        var cloned = resource_mod.clone_resource_catalog(catalog, registry) else as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure)
+        this.resources.release()
+        this.resources = cloned
+        return Result[bool, errors.RuntimeError].success(value = true)
+
+    public function resolve_resource(resource_id: str, expected_type: str) -> Result[resource_mod.ResolvedResource, errors.RuntimeError]:
+        let registry = this.schema else:
+            return Result[resource_mod.ResolvedResource, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_SCHEMA_MISSING", "world has no schema registry"),
+            )
+        var resolved = resource_mod.resolve_resource_catalog(ptr_of(this.resources), resource_id, registry) else as failure:
+            return Result[resource_mod.ResolvedResource, errors.RuntimeError].failure(error = failure)
+        if not resolved.type_id.as_str().equal(expected_type):
+            var message = string.String.create()
+            message.append("resource '")
+            message.append(resource_id)
+            message.append("' has type '")
+            message.append(resolved.type_id.as_str())
+            message.append("' but expected type '")
+            message.append(expected_type)
+            message.append("'")
+            resolved.release()
+            return Result[resource_mod.ResolvedResource, errors.RuntimeError].failure(
+                error = errors.RuntimeError(
+                    code = string.String.from_str("BOBA_RESOURCE_WRONG_TYPE"),
+                    message = message,
+                ),
+            )
+        return Result[resource_mod.ResolvedResource, errors.RuntimeError].success(value = resolved)
+
+    public function get_resource_field_value(
+        resource_id: str,
+        expected_type: str,
+        field_id: str,
+    ) -> Result[value_mod.FieldValue, errors.RuntimeError]:
+        var resolved = this.resolve_resource(resource_id, expected_type) else as failure:
+            return Result[value_mod.FieldValue, errors.RuntimeError].failure(error = failure)
+        defer: resolved.release()
+        let field = resolved.find_field(field_id) else:
+            var message = string.String.create()
+            message.append("resource '")
+            message.append(resource_id)
+            message.append("' has no field '")
+            message.append(field_id)
+            message.append("'")
+            return Result[value_mod.FieldValue, errors.RuntimeError].failure(
+                error = errors.RuntimeError(
+                    code = string.String.from_str("BOBA_UNKNOWN_FIELD"),
+                    message = message,
+                ),
+            )
+        return Result[value_mod.FieldValue, errors.RuntimeError].success(value = unsafe: read(field).value.clone())
 
     public editable function register_behavior(component_type: str, hooks: BehaviorHooks) -> void:
         var index: ptr_uint = 0
@@ -1422,6 +1494,8 @@ extending World:
                         bag.values.push(value_mod.field_float(0.0))
                     value_mod.FieldKind.text:
                         bag.values.push(value_mod.field_text(""))
+                    value_mod.FieldKind.reference:
+                        bag.values.push(value_mod.field_reference(""))
             index += 1
         if this.query_depth > 0:
             bag.release()
@@ -1532,6 +1606,20 @@ extending World:
             Option.some as payload:
                 var item = payload.value
                 if item.kind == value_mod.FieldKind.text:
+                    let copy = string.String.from_str(item.text_value.as_str())
+                    item.release()
+                    return Option[string.String].some(value = copy)
+                item.release()
+                return Option[string.String].none()
+            Option.none:
+                return Option[string.String].none()
+
+    public function get_reference_field(handle: NodeHandle, component_id: str, field_id: str) -> Option[string.String]:
+        let value_opt = this.get_field_value(handle, component_id, field_id)
+        match value_opt:
+            Option.some as payload:
+                var item = payload.value
+                if item.kind == value_mod.FieldKind.reference:
                     let copy = string.String.from_str(item.text_value.as_str())
                     item.release()
                     return Option[string.String].some(value = copy)
@@ -2126,6 +2214,11 @@ extending World:
             return Result[bool, errors.RuntimeError].failure(
                 error = errors.make_runtime_error("BOBA_LIMIT", "scene node count exceeds limit"),
             )
+        let refs_valid = resource_mod.validate_scene_resource_references(
+            document, ptr_of(this.resources), registry,
+        ) else as failure:
+            return Result[bool, errors.RuntimeError].failure(error = failure)
+        let _ = refs_valid
         var index_by_id = map_mod.Map[str, ptr_uint].with_capacity(document.nodes.len())
         defer: index_by_id.release()
         var node_index: ptr_uint = 0
@@ -2460,6 +2553,7 @@ extending World:
             rng_algorithm = string.String.from_str(this.rng.algorithm_version()),
             rng_state = this.rng.state(),
             rng_increment = this.rng.increment(),
+            resources_fingerprint = string.String.from_str(this.resources_fingerprint.as_str()),
             nodes = vec.Vec[SnapshotNode].create(),
         )
         var handles = this.live_handles()
@@ -2542,7 +2636,17 @@ extending World:
             )
         var snapshot = this.snapshot()
         defer: snapshot.release()
-        return restore_world_from_snapshot(snapshot, registry)
+        var restored = restore_world_from_snapshot(snapshot, registry) else as failure:
+            return Result[World, errors.RuntimeError].failure(error = failure)
+        var forked = restored
+        match forked.attach_resource_catalog(ptr_of(this.resources)):
+            Result.success:
+                pass
+            Result.failure as failure:
+                forked.release()
+                return Result[World, errors.RuntimeError].failure(error = failure.error)
+        forked.set_resources_fingerprint(this.resources_fingerprint.as_str())
+        return Result[World, errors.RuntimeError].success(value = forked)
 
     public editable function restore_rng(state_value: ulong, increment_value: ulong) -> void:
         this.rng.restore(state_value, increment_value)
@@ -2584,12 +2688,18 @@ function snapshot_value_json(item: value_mod.FieldValue) -> json_mod.JsonValue:
             return json_mod.make_float(item.float_value)
         value_mod.FieldKind.text:
             return json_mod.make_string_copy(item.text_value.as_str())
+        value_mod.FieldKind.reference:
+            var ref_obj = json_mod.make_object()
+            ref_obj.set_string("$asset", item.text_value.as_str())
+            return ref_obj
     return json_mod.make_null()
 
 
 public function snapshot_to_json(snapshot: WorldSnapshot) -> json_mod.JsonValue:
     var root = json_mod.make_object()
     root.set_string("format", "boba.snapshot.v1")
+    if snapshot.resources_fingerprint.len > 0:
+        root.set_string("resources_fingerprint", snapshot.resources_fingerprint.as_str())
     root.set_int("tick", snapshot.tick)
     var rng_obj = json_mod.make_object()
     rng_obj.set_string("algorithm", snapshot.rng_algorithm.as_str())
@@ -2747,7 +2857,7 @@ public function snapshot_from_json(
 ) -> Result[WorldSnapshot, errors.RuntimeError]:
     if not unsafe: read(root).is_object():
         return doc_fail[WorldSnapshot]("BOBA_DOCUMENT_TYPE", "snapshot root must be an object")
-    var root_keys = array[str, 4]("format", "tick", "rng", "nodes")
+    var root_keys = array[str, 5]("format", "tick", "rng", "nodes", "resources_fingerprint")
     match snapshot_check_keys(root, root_keys.as_span(), "snapshot"):
         Option.some as issue:
             return Result[WorldSnapshot, errors.RuntimeError].failure(error = issue.value)
@@ -2793,11 +2903,13 @@ public function snapshot_from_json(
         return doc_fail[WorldSnapshot]("BOBA_DOCUMENT_TYPE", "rng increment is not a decimal ulong")
     state_text.release()
     inc_text.release()
+    var resources_fp = try snapshot_opt_string(root, "resources_fingerprint", "")
     var snapshot = WorldSnapshot(
         tick = tick_value,
         rng_algorithm = algorithm,
         rng_state = state_value,
         rng_increment = inc_value,
+        resources_fingerprint = resources_fp,
         nodes = vec.Vec[SnapshotNode].create(),
     )
     var completed = false
@@ -3005,6 +3117,7 @@ public function restore_world_from_snapshot(
             world.release()
     world.tick = snapshot.tick
     world.restore_rng(snapshot.rng_state, snapshot.rng_increment)
+    world.resources_fingerprint.append(snapshot.resources_fingerprint.as_str())
     var keys = vec.Vec[EntityKey].with_capacity(snapshot.nodes.len())
     defer: keys.release()
     var index_by_id = map_mod.Map[str, ptr_uint].with_capacity(snapshot.nodes.len())

@@ -10,6 +10,7 @@ public enum FieldKind: int
     floating = 2
     text = 3
     enum_ = 4
+    reference = 5
 
 
 public struct FieldValue:
@@ -80,6 +81,16 @@ public function field_text_owned(value: string.String) -> FieldValue:
     )
 
 
+public function field_reference(value: str) -> FieldValue:
+    return FieldValue(
+        kind = FieldKind.reference,
+        bool_value = false,
+        int_value = 0,
+        float_value = 0.0,
+        text_value = string.String.from_str(value),
+    )
+
+
 public function field_kind_name(kind: FieldKind) -> str:
     match kind:
         FieldKind.boolean:
@@ -92,6 +103,8 @@ public function field_kind_name(kind: FieldKind) -> str:
             return "text"
         FieldKind.enum_:
             return "enum"
+        FieldKind.reference:
+            return "reference"
     return "unknown"
 
 
@@ -106,6 +119,8 @@ public function field_kind_from_name(name: str) -> Option[FieldKind]:
         return Option[FieldKind].some(value = FieldKind.text)
     if name.equal("enum"):
         return Option[FieldKind].some(value = FieldKind.enum_)
+    if name.equal("reference"):
+        return Option[FieldKind].some(value = FieldKind.reference)
     return Option[FieldKind].none()
 
 
@@ -122,6 +137,8 @@ extending FieldValue:
                 return field_text(this.text_value.as_str())
             FieldKind.enum_:
                 return field_enum(this.int_value)
+            FieldKind.reference:
+                return field_reference(this.text_value.as_str())
         return field_bool(false)
 
     public function equals(other: FieldValue) -> bool:
@@ -137,6 +154,8 @@ extending FieldValue:
             FieldKind.floating:
                 return this.float_value == other.float_value
             FieldKind.text:
+                return this.text_value.as_str().equal(other.text_value.as_str())
+            FieldKind.reference:
                 return this.text_value.as_str().equal(other.text_value.as_str())
         return false
 
@@ -158,5 +177,7 @@ extending FieldValue:
                 fmt.append_double(ref_of(text), this.float_value)
                 return text
             FieldKind.text:
+                return string.String.from_str(this.text_value.as_str())
+            FieldKind.reference:
                 return string.String.from_str(this.text_value.as_str())
         return string.String.create()
