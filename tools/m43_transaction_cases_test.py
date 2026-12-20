@@ -2617,6 +2617,327 @@ def case_draft_batch_retry_atomicity():
         shutil.rmtree(ws, ignore_errors=True)
     print("ok   - accepted draft batches persist draft+replay atomically, replay across edits/removal, conflict, and apply once concurrently")
 
+def workshop_binding_asset(project):
+    scene = json.loads((project / "content/scenes/workshop_b.scene.json").read_text())
+    for node in scene["nodes"]:
+        if node["id"] == "station":
+            for comp in node["components"]:
+                if comp["id"] == "crafting":
+                    return comp["fields"]["binding.recipe"]["$asset"]
+    raise AssertionError("workshop_b crafting binding missing")
+
+
+def assert_workshop_baseline_view(project, expected_baseline):
+    assert_content_snapshot(project, expected_baseline, "workshop baseline bytes")
+    apprentice = project / "content/resources/apprentice.resource.json"
+    require(not apprentice.exists(), "baseline unexpectedly has created variant")
+    plank = json.loads((project / "content/resources/recipe_plank.resource.json").read_text())
+    require(plank.get("id") == "recipe.plank" and plank["fields"]["recipe.wood_cost"] == 2,
+            f"baseline stable ID/cost mismatch: {plank}")
+    require(workshop_binding_asset(project) == "recipe.plank", "baseline binding not recipe.plank")
+    rc, plank_ins = request(project, "resource.inspect", {"resource": "recipe.plank"})
+    require(rc == 0 and plank_ins.get("ok") and plank_ins["result"]["resolved"]["fields"]["recipe.wood_cost"] == 2,
+            f"baseline resource.inspect mismatch: {plank_ins}")
+    rc, missing = request(project, "resource.inspect", {"resource": "recipe.apprentice"})
+    require(rc != 0 and not missing.get("ok"), "baseline unexpectedly resolves created variant")
+    require("StartCraft" in legal_actions(project, "scene.workshop_a"), "baseline A missing StartCraft")
+    for suffix in ("a", "b", "c"):
+        _, turns, fields = scenario_result(project, f"scenario.m43_{suffix}")
+        require(all(t["accepted"] for t in turns), f"baseline scenario {suffix} rejected: {turns}")
+        require(fields["inventory.planks"] == 1 and fields["inventory.wood"] == (0 if suffix == "c" else 1),
+                f"baseline scenario {suffix} fields mismatch: {fields}")
+
+
+def assert_workshop_committed_view(project, expected_committed):
+    assert_content_snapshot(project, expected_committed, "workshop committed bytes")
+    assert_new_workshop_state(project)
+    apprentice = json.loads((project / "content/resources/apprentice.resource.json").read_text())
+    require(apprentice.get("id") == "recipe.apprentice" and apprentice.get("base") == "recipe.plank" and
+            apprentice.get("type") == "workshop.recipe_definition",
+            f"committed variant stable identity mismatch: {apprentice}")
+    require(apprentice.get("fields") == {"recipe.wood_cost": 1}, f"committed variant fields mismatch: {apprentice}")
+    require(workshop_binding_asset(project) == "recipe.apprentice", "committed binding not recipe.apprentice")
+    rc, ins = request(project, "resource.inspect", {"resource": "recipe.apprentice"})
+    require(rc == 0 and ins.get("ok") and ins["result"]["resolved"]["fields"]["recipe.wood_cost"] == 1,
+            f"committed resource.inspect mismatch: {ins}")
+    require("StartCraft" not in legal_actions(project, "scene.workshop_a"), "committed A still allows StartCraft")
+    _, aturns, afields = scenario_result(project, "scenario.m43_a")
+    require(not aturns[0]["accepted"] and aturns[0]["code"] == "BOBA_INSUFFICIENT_MATERIALS" and
+            afields["inventory.wood"] == 3 and afields["inventory.planks"] == 0,
+            f"committed A gameplay mismatch: {aturns} {afields}")
+    _, bturns, bfields = scenario_result(project, "scenario.m43_b")
+    require(all(t["accepted"] for t in bturns) and bfields["inventory.wood"] == 2 and bfields["inventory.planks"] == 1,
+            f"committed B gameplay mismatch: {bturns} {bfields}")
+    _, cturns, cfields = scenario_result(project, "scenario.m43_c")
+    require(all(t["accepted"] for t in cturns) and cfields["inventory.wood"] == 0 and cfields["inventory.planks"] == 1,
+            f"committed C gameplay mismatch: {cturns} {cfields}")
+
+
+def assert_operation_prior_state(project, op, draft_id=None):
+    state = history_state(project)
+    drafts = read_draft_store_json(project)["drafts"]
+    if op == "commit":
+        require(state["revision"] == "r1" and state["history"] == [] and state.get("redo_stack") == [],
+                f"commit prior state mismatch: {state}")
+        require(len(drafts) == 1 and drafts[0]["id"] == draft_id and drafts[0]["version"] == 1,
+                f"commit prior draft mismatch: {drafts}")
+    elif op == "undo":
+        require(state["revision"] == "r2" and len(state["history"]) == 1 and
+                state["history"][0]["kind"] == "commit" and state["history"][0]["txn_id"] == "r2" and
+                state.get("redo_stack") == [], f"undo prior state mismatch: {state}")
+        require(drafts == [], f"undo prior drafts not empty: {drafts}")
+    else:
+        require(state["revision"] == "r3" and len(state["history"]) == 2 and
+                [h["kind"] for h in state["history"]] == ["commit", "undo"] and
+                state["history"][1]["txn_id"] == "r2" and state.get("redo_stack") == ["r2"],
+                f"redo prior state mismatch: {state}")
+        require(drafts == [], f"redo prior drafts not empty: {drafts}")
+
+
+def assert_operation_final_state(project, op):
+    state = history_state(project)
+    drafts = read_draft_store_json(project)["drafts"]
+    require(drafts == [], f"{op}: committed operation left drafts: {drafts}")
+    if op == "commit":
+        require(state["revision"] == "r2" and state.get("redo_stack") == [], f"commit final state mismatch: {state}")
+        require([h["kind"] for h in state["history"]] == ["commit"], f"commit final history mismatch: {state}")
+        require([h["txn_id"] for h in state["history"]] == ["r2"], "commit final txn id mismatch")
+    elif op == "undo":
+        require(state["revision"] == "r3" and state.get("redo_stack") == ["r2"], f"undo final state mismatch: {state}")
+        require([h["kind"] for h in state["history"]] == ["commit", "undo"], f"undo final history mismatch: {state}")
+        require([h["txn_id"] for h in state["history"]] == ["r2", "r2"], "undo final txn ids mismatch")
+        require(state["history"][1].get("undo_of") == "r2", "undo final undo_of mismatch")
+    else:
+        require(state["revision"] == "r4" and state.get("redo_stack") == [], f"redo final state mismatch: {state}")
+        require([h["kind"] for h in state["history"]] == ["commit", "undo", "redo"],
+                f"redo final history mismatch: {state}")
+        require([h["txn_id"] for h in state["history"]] == ["r2", "r2", "r2"], "redo final txn ids mismatch")
+        require(state["history"][2].get("redo_of") == "r2", "redo final redo_of mismatch")
+    for entry in state["history"]:
+        require(isinstance(entry.get("changes"), list) and len(entry["changes"]) == 3,
+                f"{op}: history entry changes mismatch: {entry.get('revision')} {entry.get('changes')}")
+
+
+def assert_keyed_operation_replay(project, op, payload, expected_revision, expected_history_len):
+    state_before = (project / ".boba/state.json").read_bytes()
+    proc = raw_request(project, payload)
+    require(proc.returncode == 0, f"{op}: keyed replay failed rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}")
+    data = json.loads(proc.stdout)
+    require(data.get("ok") and data["revision"] == expected_revision,
+            f"{op}: keyed replay response mismatch: {data}")
+    require(len(history_state(project)["history"]) == expected_history_len,
+            f"{op}: keyed replay duplicated history")
+    require((project / ".boba/state.json").read_bytes() == state_before,
+            f"{op}: keyed replay mutated persisted state")
+
+
+def assert_independent_followup(project, revision):
+    draft = begin(project, revision)["transaction"]
+    rc, edited = request(project, "property.set", {
+        "scene": "scene.workshop_a", "node": "station", "component": "inventory",
+        "field": "inventory.wood", "value": 4,
+    }, transaction=draft, expected_revision=revision, expected_draft_version=0)
+    require(rc == 0 and edited.get("ok"), f"follow-up edit failed: {edited}")
+    rc, committed = request(project, "draft.commit", transaction=draft, expected_revision=revision,
+                            expected_draft_version=1)
+    require(rc == 0 and committed.get("ok"), f"follow-up commit failed: {committed}")
+    require(committed["revision"] == "r" + str(int(revision[1:]) + 1),
+            f"follow-up revision mismatch: {committed}")
+
+
+def prepare_crash_operation_fixture(op, prefix):
+    ws, project = fresh_workshop(prefix)
+    if op == "commit":
+        draft = prepare_multi_commit(project)
+        payload = {
+            "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft,
+            "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": "crash-commit-key",
+        }
+        return ws, project, payload, draft
+    commit_batch(project, "r1", workshop_ops())
+    if op == "undo":
+        payload = {
+            "protocol": "boba.v1", "id": "u", "op": "history.undo",
+            "expected_revision": "r2", "idempotency_key": "crash-undo-key",
+        }
+        return ws, project, payload, None
+    rc, undo = request(project, "history.undo", expected_revision="r2")
+    require(rc == 0 and undo.get("ok") and undo["revision"] == "r3", f"redo fixture setup undo failed: {undo}")
+    payload = {
+        "protocol": "boba.v1", "id": "rdo", "op": "history.redo",
+        "expected_revision": "r3", "idempotency_key": "crash-redo-key",
+    }
+    return ws, project, payload, None
+
+
+def case_transaction_crash_matrix_commit_undo_redo():
+    expected_committed = capture_reference_content("m431-crash-ref-committed-")
+    ws_b, project_b = fresh_workshop("m431-crash-ref-baseline-")
+    try:
+        expected_baseline = content_snapshot(project_b)
+    finally:
+        shutil.rmtree(ws_b, ignore_errors=True)
+    final_revision = {"commit": "r2", "undo": "r3", "redo": "r4"}
+    final_history_len = {"commit": 1, "undo": 2, "redo": 3}
+
+    for op in ("commit", "undo", "redo"):
+        points = [
+            ("txn_after_staging", 90, False),
+            ("txn_after_decision", 91, True),
+            ("txn_after_publish_0", 92, True),
+            ("txn_after_publish_1", 93, True),
+            ("txn_after_publish_2", 94, True),
+            ("txn_after_state_save", 140, True),
+        ]
+        if op == "commit":
+            points.append(("txn_after_draft_remove", 141, True))
+        points.extend([
+            ("txn_after_receipt_save", 142, True),
+            ("txn_before_cleanup", 143, True),
+            ("txn_after_cleanup", 144, True),
+        ])
+        for point, exit_code, new_state in points:
+            ws, project, payload, draft = prepare_crash_operation_fixture(op, f"m431-crash-{op}-{point}-")
+            try:
+                proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": point})
+                require(proc.returncode == exit_code,
+                        f"{op}/{point}: expected exit {exit_code}, got {proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}")
+                if not new_state:
+                    rc, summary = request(project, "project.summary")
+                    require(rc == 0 and summary.get("ok") and summary["revision"] ==
+                            {"commit": "r1", "undo": "r2", "redo": "r3"}[op],
+                            f"{op}/{point}: prior view mismatch: {summary}")
+                    assert_operation_prior_state(project, op, draft)
+                    no_journal_leftovers(project)
+                    if op == "undo":
+                        assert_workshop_committed_view(project, expected_committed)
+                    else:
+                        assert_workshop_baseline_view(project, expected_baseline)
+                    proc_retry = raw_request(project, payload)
+                    require(proc_retry.returncode == 0,
+                            f"{op}/{point}: retry failed rc={proc_retry.returncode} out={proc_retry.stdout!r} err={proc_retry.stderr!r}")
+                    retry_data = json.loads(proc_retry.stdout)
+                    require(retry_data.get("ok") and retry_data["revision"] == final_revision[op],
+                            f"{op}/{point}: retry response mismatch: {retry_data}")
+                else:
+                    rc, recovered = request(project, "project.summary")
+                    require(rc == 0 and recovered.get("ok") and recovered["revision"] == final_revision[op],
+                            f"{op}/{point}: recovery view mismatch: {recovered}")
+                if op in ("commit", "redo"):
+                    assert_workshop_committed_view(project, expected_committed)
+                else:
+                    assert_workshop_baseline_view(project, expected_baseline)
+                assert_operation_final_state(project, op)
+                no_journal_leftovers(project)
+                assert_keyed_operation_replay(project, op, payload, final_revision[op], final_history_len[op])
+                # Restart twice after successful recovery.
+                state_bytes = (project / ".boba/state.json").read_bytes()
+                rc1, restarted1 = request(project, "project.summary")
+                rc2, restarted2 = request(project, "project.summary")
+                require(rc1 == 0 and restarted1.get("revision") == final_revision[op] and
+                        rc2 == 0 and restarted2.get("revision") == final_revision[op],
+                        f"{op}/{point}: double restart read mismatch")
+                require((project / ".boba/state.json").read_bytes() == state_bytes,
+                        f"{op}/{point}: restart read mutated state")
+                assert_independent_followup(project, final_revision[op])
+            finally:
+                shutil.rmtree(ws, ignore_errors=True)
+    print("ok   - crash matrix parameterized across commit, undo removal and redo recreation with every applicable hook")
+
+    # Recovery interrupted during publication and after recovery state save.
+    for op in ("commit", "undo", "redo"):
+        ws, project, payload, draft = prepare_crash_operation_fixture(op, f"m431-recinterrupt-{op}-")
+        try:
+            proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": "txn_after_decision"})
+            require(proc.returncode == 91, f"{op}: recovery-interrupt setup exit mismatch {proc.returncode}")
+            proc_pub = raw_request(project, {
+                "protocol": "boba.v1", "id": "r1", "op": "project.summary",
+            }, {"BOBA_TEST_CRASH_POINT": "txn_recovery_after_publish_0"})
+            require(proc_pub.returncode == 160,
+                    f"{op}: recovery publish interruption expected 160, got {proc_pub.returncode}")
+            require((project / ".boba/txn/manifest.json").exists(), f"{op}: publish interruption lost manifest")
+            proc_state = raw_request(project, {
+                "protocol": "boba.v1", "id": "r2", "op": "project.summary",
+            }, {"BOBA_TEST_CRASH_POINT": "txn_recovery_after_state"})
+            require(proc_state.returncode == 191,
+                    f"{op}: recovery state interruption expected 191, got {proc_state.returncode}")
+            require((project / ".boba/txn/manifest.json").exists(), f"{op}: state interruption lost manifest")
+            state_mid = history_state(project)
+            require(state_mid["revision"] == final_revision[op] and
+                    len(state_mid["history"]) == final_history_len[op],
+                    f"{op}: recovery state interruption history mismatch: {state_mid}")
+            if op == "commit":
+                drafts_mid = read_draft_store_json(project)["drafts"]
+                require(len(drafts_mid) == 1 and drafts_mid[0]["id"] == draft and drafts_mid[0]["version"] == 1,
+                        f"commit: recovery state interruption draft mismatch: {drafts_mid}")
+                assert_workshop_committed_view(project, expected_committed)
+            elif op == "undo":
+                require(read_draft_store_json(project)["drafts"] == [], "undo: drafts changed during recovery")
+                assert_workshop_baseline_view(project, expected_baseline)
+            else:
+                require(read_draft_store_json(project)["drafts"] == [], "redo: drafts changed during recovery")
+                assert_workshop_committed_view(project, expected_committed)
+            rc, final = request(project, "project.summary")
+            require(rc == 0 and final.get("ok") and final["revision"] == final_revision[op],
+                    f"{op}: third recovery read failed: {final}")
+            if op in ("commit", "redo"):
+                assert_workshop_committed_view(project, expected_committed)
+            else:
+                assert_workshop_baseline_view(project, expected_baseline)
+            assert_operation_final_state(project, op)
+            no_journal_leftovers(project)
+            assert_keyed_operation_replay(project, op, payload, final_revision[op], final_history_len[op])
+            rc_a, _ = request(project, "project.summary")
+            rc_b, _ = request(project, "project.summary")
+            require(rc_a == 0 and rc_b == 0, "restart reads after interrupted recovery failed")
+            assert_independent_followup(project, final_revision[op])
+        finally:
+            shutil.rmtree(ws, ignore_errors=True)
+    print("ok   - interrupted recovery publication and post-state recovery converge once for commit, undo and redo")
+
+    # Unknown target contents and corrupt staged evidence fail closed for all operations.
+    for op in ("commit", "undo", "redo"):
+        for kind in ("corrupt_stage", "unknown_external"):
+            ws, project, payload, draft = prepare_crash_operation_fixture(op, f"m431-failclosed-{op}-{kind}-")
+            try:
+                proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": "txn_after_decision"})
+                require(proc.returncode == 91, f"{op}/{kind}: setup crash exit mismatch {proc.returncode}")
+                if kind == "corrupt_stage":
+                    stage_files = sorted((project / ".boba/txn/stage").rglob("a*.bin"))
+                    require(stage_files, f"{op}/{kind}: no staged after payload found")
+                    stage_files[-1].write_text("corrupted staged bytes")
+                else:
+                    apprentice = project / "content/resources/apprentice.resource.json"
+                    if op == "undo":
+                        require(apprentice.exists(), "undo failclosed fixture missing apprentice target")
+                        apprentice.write_text('{"external": "undo unknown"}\n')
+                    elif op == "redo":
+                        require(not apprentice.exists(), "redo failclosed fixture unexpectedly has apprentice")
+                        apprentice.write_text('{"external": "redo unknown"}\n')
+                    else:
+                        target = project / "content/resources/recipe_plank.resource.json"
+                        target.write_text('{"external": "commit unknown"}\n')
+                before = recovery_fixture_snapshot(project)
+                for attempt in (1, 2):
+                    rc, failed = request(project, "project.summary")
+                    require(rc == 3 and code_of(failed) == "BOBA_RECOVERY_CONFLICT",
+                            f"{op}/{kind} attempt {attempt}: not fail-closed: rc={rc} {failed}")
+                    assert_fixture_unchanged(project, before, f"{op}/{kind} attempt {attempt}")
+                    require((project / ".boba/txn/manifest.json").exists(),
+                            f"{op}/{kind}: conflict did not preserve manifest")
+                if kind == "unknown_external":
+                    apprentice = project / "content/resources/apprentice.resource.json"
+                    if op == "commit":
+                        require('commit unknown' in (project / "content/resources/recipe_plank.resource.json").read_text(),
+                                "commit conflict overwrote unknown external file")
+                    elif op == "undo":
+                        require('undo unknown' in apprentice.read_text(), "undo conflict overwrote unknown external file")
+                    else:
+                        require('redo unknown' in apprentice.read_text(), "redo conflict overwrote unknown external file")
+            finally:
+                shutil.rmtree(ws, ignore_errors=True)
+    print("ok   - corrupt staging and unknown targets fail closed preserving evidence for commit, undo and redo")
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_workshop_atomic_story()
@@ -2629,6 +2950,7 @@ def main():
     case_journal_preflight_before_recovery_writes()
     case_io_fault_injection_and_recovery()
     case_draft_batch_retry_atomicity()
+    case_transaction_crash_matrix_commit_undo_redo()
     case_reader_race_crash_recovery_and_io_failures()
     print("m43 transaction cases OK")
     return 0
