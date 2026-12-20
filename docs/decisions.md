@@ -367,3 +367,33 @@
   integrations, binary packing/importers or fourth game. General cross-document
   edits require an explicit multi draft; standalone single-mode behavior and
   old clients remain intact.
+
+## M4.3.1 transaction correctness decisions
+
+- **One chronological history model.** New single-mode commits write one-entry
+  structured `changes`/`txn_id` transactions; multi and undo/redo use the
+  same structured records. Pre-upgrade records (including old undo records)
+  map to deterministic synthetic legacy transaction identities and reconstruct
+  exact bytes from stored document forms/values plus verified hashes; missing
+  evidence fails explicitly with `BOBA_HISTORY_CORRUPT` instead of skipping.
+  Single-only legacy undo toggling is preserved for backward compatibility.
+- **Preflight before recovery writes.** Journal recovery validates the full
+  manifest schema, revision/history relationship, undo/redo direction,
+  one-to-one entry mapping/index/hashes/paths, old-versus-new state phase,
+  draft/receipt ownership and all destination/staged payload evidence
+  read-only before any cleanup, target rename/removal, state, draft or receipt
+  write. Partial publication is accepted only with before/after destination
+  hashes and verified still-needed staging.
+- **Checked synchronization and honest uncertainty.** Directory open/fsync/close
+  and durable/atomic writes return checked contextual errors; cleanup syncs
+  affected parents and orders manifest removal safely. Post-rename manifest
+  decision sync failure (or other post-decision publication failure) preserves
+  journal/staging and returns `BOBA_RECOVERY_REQUIRED`; deferred cleanup never
+  erases evidence based only on an in-memory durable flag. Process-crash
+  convergence is tested, not physical power loss.
+- **Atomic draft-batch replay.** Keyed `draft.batch` writes draft mutation and
+  optional replay ledger records in one `drafts.json` atomic boundary
+  (shared scope/hash/response semantics), retained across edits/removal and
+  checked before draft lookup. No-op keyed batches persist replay without a
+  version bump. Generic idempotency-store failures are propagated rather than
+  discarded, preventing success with lost replay information.

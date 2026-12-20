@@ -1,4 +1,4 @@
-# Atomic authoring transactions and recovery (M4.3)
+# Atomic authoring transactions and recovery (M4.3 / M4.3.1)
 
 M4.3 lets one logical authoring change touch scenes and resources together:
 a shared resource update, a new linked variant, and a rebinding of exactly one
@@ -164,6 +164,19 @@ requests are guaranteed coherent.
 - Each committed multi transaction creates one `CommitRecord` revision with
   `txn_id`, ordered `changes` entries containing exact before/after bytes,
   hashes and existence, plus the existing legacy fields for compatibility.
+  New single-mode commits are also recorded as one-entry structured
+  transactions (`txn_id` = commit revision, one exact `changes` entry) while
+  keeping the legacy single-document review fields and publication behavior.
+- M4.3.1 unifies single and multi history in chronological order. Records
+  without `changes` (pre-upgrade histories and old undo records) are treated
+  as deterministic reversible legacy transactions with synthetic identity
+  `legacy:<revision>`; when targeted they reconstruct exact bytes from stored
+  document forms or field values plus disk content, verifying stored hashes.
+  Missing/corrupt reconstruction returns `BOBA_HISTORY_CORRUPT` (exit 3)
+  without mutation rather than skipping to an older edit. Undo/redo then
+  append ordinary structured records referencing that transaction identity, so
+  both eras remain navigable. An old single-only history retains the legacy
+  repeated-undo toggle; mixed histories follow the normal redo-stack order.
 - Undo reverses the last applied logical transaction as a new monotonic
   revision (`kind:"undo"`), pushes its transaction id onto `redo_stack`, and
   validates the inverse candidate (catalog/cycles/references/playable roots)
@@ -175,7 +188,8 @@ requests are guaranteed coherent.
   and journal. A keyed retry of undo/redo returns the original result rather
   than touching the next transaction.
 - A new normal commit, including a single-mode commit, clears the redo branch.
-  Failed commits, previews, and discarded drafts do not clear it.
+  Failed commits, previews, and discarded drafts do not clear it. A keyed
+  retry returns the original response and never pops another undo/redo item.
 - Revisions stay monotonic `r1, r2, ...`; undo/redo append new revisions and
   history entries rather than rewriting old ones. Old scene-only and resource
   history entries remain readable by snapshots/undo fallback.
@@ -192,6 +206,117 @@ requests are guaranteed coherent.
   readable; reports lacking new reason details remain readable with `stale`
   computed from available fields.
 - Incompatible formats are rejected rather than resetting a project.
+
+## M4.3.1 journal preflight, synchronization, and draft retry rules
+
+### Read-only preflight before recovery writes
+
+Before recovery cleans staging, removes drafts, saves state/receipts or
+rewrites any authored file, `preflight_journal_locked` validates the complete
+pending evidence read-only:
+
+- Manifest schema, supported kind (`commit`/`undo`/`redo`), transaction
+  identity (`txn-<new_revision>`), revision transition, new-state shape and
+  the last history event (revision/previous/kind/transaction identity).
+- The new history event is distinguished from the original transaction it
+  undoes or redoes: undo/redo records must reference an existing forward
+  target and their change entries must be the exact inverse (undo) or exact
+  replay (redo) of that target; legacy targets are checked by path/existence
+  and swapped/stored hashes.
+- Every history change has canonical project-relative destination, supported
+  document kind, stable ID, existence transition and text hashes matching
+  recorded hashes. Manifest entries must match history changes one-to-one in
+  index and order (path, kind, ID, existence, hashes, exact transaction-owned
+  stage paths); duplicate paths/indices are rejected.
+- The on-disk state must be either the expected old state (prefix of new
+  history, matching counters/redo state transition) or the exact new state;
+  unrelated/newer state is rejected. Already-persisted new state is accepted
+  for repeated recovery without appending history.
+- Drafts and receipts are checked read-only: a referenced commit draft must
+  belong to the transaction's old revision/mode (and remain present before
+  state save), while undo/redo must not name a draft; an existing receipt at
+  the manifest scope must match transaction ID/kind/request hash/response
+  (unrelated receipts are never overwritten).
+- Filesystem evidence accepts both old and legitimately partially published
+  destinations (each destination matches its expected before or after state;
+  consumed staging is acceptable when the destination already matches after).
+  Every still-needed staged payload is hash-verified before the first
+  remaining publication; before a durable decision destinations must still
+  match before state and staged payloads are verified. Unknown target content,
+  damaged staging or write-ahead history/state disagreement fails closed with
+  `BOBA_RECOVERY_CONFLICT`, preserving the manifest, staging and files exactly
+  across repeated recovery attempts.
+
+### Checked synchronization and failure classes
+
+`io_util.flush_directory` returns a checked result for directory open, fsync
+and close, including path/operation context. `write_text_durable` preserves
+the first meaningful error (write, fsync or close) with path context;
+`create_directories_durable` syncs newly created directory chains;
+`write_text_atomic` verifies temp fsync, rename and parent-directory sync and
+reports a distinct post-rename sync error internally. Journal cleanup syncs
+affected staging/txn directories and removes the decision-false manifest
+first (discard) or the manifest last after staging cleanup (completed
+transaction), so interrupted cleanup never strands a partial journal that
+cannot be preflighted.
+
+Publication ordering is: stage exact before/after payloads and sync staging
+parents -> write decision-false manifest -> rename manifest with decision
+true and sync transaction directory (commit point) -> per-entry atomic
+target rename/removal and parent sync -> state save/dir sync -> draft removal
+sync -> receipt save/dir sync -> checked staging/manifest cleanup. A failure
+before decision publication returns `BOBA_IO`, removes only transaction-owned
+staging and leaves the operation retryable. A post-rename failure on the
+decision manifest (durability potentially uncertain) is treated as
+preserving evidence and returns `BOBA_RECOVERY_REQUIRED`; the deferred cleanup
+never deletes the manifest or staging merely because the in-memory durable
+flag is false. Failures after decision during target publication/removal,
+state/draft/receipt save or cleanup also preserve the journal and return
+`BOBA_RECOVERY_REQUIRED`; once the fault is cleared the next Boba request
+recovers to the complete intended state. Legacy single-document publication
+using `recovery.json` follows the same honesty rules for checked directory
+sync/state/draft cleanup failures.
+
+**Process crash vs power loss:** the crash matrix uses simulated process exits
+at real hooks and checks restart convergence on a trusted local filesystem.
+That demonstrates process-crash consistency for Boba readers; it does not
+claim physical power-loss testing. Power-loss durability still depends on the
+filesystem/device honoring fsync and same-filesystem rename atomicity. Unmanaged
+external readers remain unsynchronized.
+
+### Draft batch persistence and replay retention
+
+A keyed `draft.batch` now stores its accepted response replay record in the
+same `drafts.json` (`boba.drafts.v1` optional `replays:[{scope,request_hash,
+response}]`) written atomically together with the draft version/content and
+sync point `draft_sync`. Scope is the existing `op|transaction|key`, request
+hash uses the shared protocol payload hash (including owner/args/expectations),
+and response semantics/exit codes match ordinary success responses. Replay
+records are checked before draft lookup/ownership/envelope handling:
+
+- An identical key/payload retry after a crash before persistence applies
+  once; after durable persistence it returns the original accepted result
+  (including for no-op batches that persist replay info without bumping the
+  version or writing authored files), with exactly one version increment
+  overall.
+- Reusing the same scoped key with a different payload returns
+  `BOBA_IDEMPOTENCY_CONFLICT` and mutates nothing.
+- Replay records are retained across subsequent draft edits, discard, commit
+  removal and in the same store until explicitly removed with the store; old
+  stores without `replays` load with an empty ledger. Idempotent replay works
+  even when the generic `idempotency.json` store is absent/failed; the generic
+  writer's errors are no longer discarded (operations and transaction dispatch
+  propagate failure rather than reporting ordinary success with lost replay
+  information).
+- Concurrent duplicate requests serialize on the project writer lock; one
+  applies and the other replays, so create operations are not duplicated.
+
+Test-only crash points `draft_batch_before_persist` (exit 100) and
+`draft_batch_after_persist` (exit 101) sit around the single atomic drafts
+write; `BOBA_TEST_IO_FAIL_POINT=draft_batch_save` injects a draft-store write
+failure before persistence, `idempotency_publish` injects a generic store
+failure before writing, and `draft_sync` injects post-rename directory-sync
+failure.
 
 ## Runnable examples
 
@@ -290,3 +415,12 @@ Existing validation/conflict/stale/idempotency codes keep their meanings
 - Batch operations are one atomic publication; external files edited while a
   draft is open reject at batch/commit with `BOBA_CONFLICT` or
   `BOBA_STALE_DEPENDENCY` rather than merging.
+- Single-mode commits continue to use the compatible legacy `recovery.json`
+  publication path (now checked for sync/cleanup failures and recorded as
+  structured one-entry history); multi/undo/redo use the transaction journal.
+  Legacy journal/history reconstruction fails explicitly when stored evidence
+  is insufficient; it never silently skips older history.
+- Replay records in `drafts.json` and generic idempotency entries are retained
+  without automatic expiry, matching existing idempotency retention; the
+  drafts store remains subject to its 8 MiB quota. Physical power-loss
+  behavior is not claimed beyond the fsync/rename assumptions above.

@@ -12,7 +12,7 @@ messages go to stderr.
 | `0` | Operation succeeded (`"ok": true`) |
 | `1` | Operation rejected (validation, stale draft, missing target, capability, conflict, runner mismatch, idempotency conflict, history/staleness diagnostics) |
 | `2` | Invocation failure (bad CLI usage, malformed JSON/request shape, unsupported protocol, unreadable project root, lock/capability setup failure) |
-| `3` | Internal fault (for example corrupted history, unrecoverable publication state, recovery conflict, `BOBA_INTERNAL`) |
+| `3` | Internal fault (for example corrupted history, insufficient legacy history evidence, unrecoverable publication state, recovery conflict, `BOBA_INTERNAL`) |
 
 ## Request envelope
 
@@ -36,7 +36,11 @@ if supplied it must match the opened project id. `transaction` and expected
 version fields are validated by draft operations. Mutating transaction
 operations accept a scoped `idempotency_key`: an exact repeat returns the
 recorded result, while reusing a key with a different payload fails with
-`BOBA_IDEMPOTENCY_CONFLICT`.
+`BOBA_IDEMPOTENCY_CONFLICT`. Keyed `draft.batch` saves its accepted replay
+record atomically with the draft in `drafts.json` (`replays` field), so
+retries after crashes, later draft edits, no-op batches or draft removal
+replay once; idempotency-store write failures return an error instead of a
+success with lost replay data.
 
 ## Friendly commands
 
@@ -278,7 +282,9 @@ machine, crash matrix and examples.
   draft is saved and version-bumped once only on total success. Per-child
   failures return `operation_index`, `index`, `operation`, qualified `address`,
   `code`, `message` and `cause`; final-state failures add `phase:"final_state"`
-  and `involved_operations`. Allowed children: `property.set`,
+  and `involved_operations`. Keyed accepted batches persist replay records
+  in `drafts.json` atomically with the mutation (including no-op batches);
+  see `docs/transactions.md`. Allowed children: `property.set`,
   `scene.override.revert`, `scene.override.apply`, `scene.variant.create`,
   `resource.field.set`, `resource.override.revert`, `resource.create`,
   `resource.duplicate`, `resource.variant.create`. Nested batches, commit,
@@ -308,7 +314,16 @@ machine, crash matrix and examples.
   publication lock, and publishes all documents as one revision/undo unit via
   `boba.transaction.v1` journal with a replayable receipt. `history.undo` /
   `history.redo` reverse/reapply the whole logical transaction as a new
-  monotonic revision; a normal commit clears the redo branch.
+  monotonic revision; a normal commit clears the redo branch. New single-mode
+  commits are recorded as structured one-entry transactions in the same
+  chronological history, and pre-upgrade legacy records/undo records remain
+  navigable from stored evidence (insufficient evidence returns
+  `BOBA_HISTORY_CORRUPT` without mutation; it never skips an older edit).
+  Recovery preflights the whole journal/state/history/draft/receipt/file
+  relationship read-only before any write: inconsistent evidence returns
+  `BOBA_RECOVERY_CONFLICT` preserving journal/staging; post-decision I/O or
+  sync failures return `BOBA_RECOVERY_REQUIRED` preserving recovery evidence
+  and converge on the next request after the fault is cleared.
 - Boba requests acquire shared project locks for reads and exclusive for
   writes; pending recovery upgrades to exclusive before serving data. Journal,
   recovery-guarantee and external-reader details are in `docs/transactions.md`.
