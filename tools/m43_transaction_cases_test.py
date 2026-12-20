@@ -1376,6 +1376,491 @@ def case_reader_race_crash_recovery_and_io_failures():
     print("ok   - crash matrix, interrupted recovery, fail-closed conflicts and I/O failures converge atomically")
 
 
+def content_snapshot(project):
+    return {
+        str(path.relative_to(project)): path.read_bytes()
+        for path in sorted((project / "content").rglob("*")) if path.is_file()
+    }
+
+
+def assert_content_snapshot(project, expected, label):
+    actual = content_snapshot(project)
+    require(set(actual) == set(expected),
+            f"{label}: content path set mismatch extra={sorted(set(actual)-set(expected))} missing={sorted(set(expected)-set(actual))}")
+    mismatched = [rel for rel in expected if actual[rel] != expected[rel]]
+    require(not mismatched, f"{label}: content bytes mismatch at {mismatched}")
+
+
+def history_state(project):
+    return json.loads((project / ".boba/state.json").read_text())
+
+
+def multi_a_payload():
+    return [
+        {"op": "resource.variant.create", "args": {
+            "id": "recipe.apprentice", "base": "recipe.plank",
+            "path": "content/resources/apprentice.resource.json", "fields": {"recipe.wood_cost": 1},
+        }},
+        pset_op("scene.workshop_b", [], "station", "crafting", "binding.recipe", {"$asset": "recipe.apprentice"}),
+    ]
+
+
+def commit_multi_a(project, revision, commit_key=None):
+    draft = begin(project, revision, "multi")["transaction"]
+    rc, applied = batch(project, draft, revision, 0, multi_a_payload())
+    require(rc == 0 and applied.get("ok") and applied["draft_version"] == 1, f"multi A batch failed: {applied}")
+    rc, val = request(project, "draft.validate", transaction=draft)
+    require(rc == 0 and val.get("ok") and val["result"]["valid"], f"multi A validate failed: {val}")
+    extra = {"idempotency_key": commit_key} if commit_key else {}
+    rc, committed = request(project, "draft.commit", transaction=draft, expected_revision=revision,
+                            expected_draft_version=1, **extra)
+    require(rc == 0 and committed.get("ok"), f"multi A commit failed: {committed}")
+    return committed
+
+
+def commit_single_edit(project, revision, op, args):
+    draft = begin(project, revision)["transaction"]
+    rc, edited = request(project, op, args, transaction=draft, expected_revision=revision,
+                         expected_draft_version=0)
+    require(rc == 0 and edited.get("ok") and edited["draft_version"] == 1, f"single edit {op} failed: {edited}")
+    rc, committed = request(project, "draft.commit", transaction=draft, expected_revision=revision,
+                            expected_draft_version=1)
+    require(rc == 0 and committed.get("ok"), f"single commit {op} failed: {committed}")
+    return committed
+
+
+def single_b_plank(project, revision):
+    return commit_single_edit(project, revision, "resource.field.set", {
+        "resource": "recipe.plank", "field": "recipe.wood_cost", "value": 4,
+    })
+
+
+def single_b_same_scene(project, revision):
+    return commit_single_edit(project, revision, "property.set", {
+        "scene": "scene.workshop_b", "node": "station", "component": "station",
+        "field": "station.enabled", "value": False,
+    })
+
+
+def history_request(project, op, expected_revision, key=None):
+    extra = {"idempotency_key": key} if key else {}
+    return request(project, op, expected_revision=expected_revision, **extra)
+
+
+def check_history_identity(project, expected_kinds, expected_txns, label):
+    state = history_state(project)
+    require([h["revision"] for h in state["history"]] == [f"r{i+2}" for i in range(len(expected_kinds))],
+            f"{label}: non-monotonic history revisions {[h['revision'] for h in state['history']]}")
+    require([h["kind"] for h in state["history"]] == expected_kinds,
+            f"{label}: history kinds mismatch {[h['kind'] for h in state['history']]}")
+    require([h.get("txn_id") for h in state["history"]] == expected_txns,
+            f"{label}: history transaction ids mismatch {[h.get('txn_id') for h in state['history']]}")
+    for h in state["history"]:
+        require(isinstance(h.get("changes"), list) and len(h["changes"]) >= 1,
+                f"{label}: history entry lacks explicit changes {h.get('revision')}")
+
+
+def case_mixed_history_chronology_and_legacy():
+    # Sequence 1: A multi then B single, undo undo redo redo.
+    ws, project = fresh_workshop("m431-mixed-ab-")
+    try:
+        original = content_snapshot(project)
+        a_commit = commit_multi_a(project, "r1")
+        require(a_commit["revision"] == "r2", f"A revision mismatch: {a_commit}")
+        a_only = content_snapshot(project)
+        b_commit = single_b_plank(project, "r2")
+        require(b_commit["revision"] == "r3", f"B revision mismatch: {b_commit}")
+        a_plus_b = content_snapshot(project)
+        require(a_plus_b != a_only and a_only != original, "A/B changes not distinct")
+        # Keyed undo followed by an exact retry must return the same revision and not pop another item.
+        rc, u1 = history_request(project, "history.undo", "r3", key="mixed-undo-once")
+        require(rc == 0 and u1.get("ok") and u1["revision"] == "r4", f"A,B undo B failed: {u1}")
+        require(u1.get("result", {}).get("transaction_id") == "r3", f"undo B txn id mismatch: {u1}")
+        assert_content_snapshot(project, a_only, "A,B undo B")
+        state_before_retry = (project / ".boba/state.json").read_bytes()
+        rc, u1r = history_request(project, "history.undo", "r3", key="mixed-undo-once")
+        require(rc == 0 and u1r.get("ok") and u1r["revision"] == "r4" and u1r["result"] == u1["result"],
+                f"keyed undo retry mismatch: {u1r}")
+        require((project / ".boba/state.json").read_bytes() == state_before_retry,
+                "keyed undo retry mutated state")
+        rc, u2 = history_request(project, "history.undo", "r4")
+        require(rc == 0 and u2.get("ok") and u2["revision"] == "r5", f"A,B undo A failed: {u2}")
+        require(u2.get("result", {}).get("transaction_id") == "r2", f"undo A txn id mismatch: {u2}")
+        assert_content_snapshot(project, original, "A,B undo A")
+        rc, r1 = history_request(project, "history.redo", "r5")
+        require(rc == 0 and r1.get("ok") and r1["revision"] == "r6" and r1["result"].get("transaction_id") == "r2",
+                f"A,B redo A failed: {r1}")
+        assert_content_snapshot(project, a_only, "A,B redo A")
+        rc, r2 = history_request(project, "history.redo", "r6")
+        require(rc == 0 and r2.get("ok") and r2["revision"] == "r7" and r2["result"].get("transaction_id") == "r3",
+                f"A,B redo B failed: {r2}")
+        assert_content_snapshot(project, a_plus_b, "A,B redo B")
+        state = history_state(project)
+        require(state["revision"] == "r7" and state.get("redo_stack") == [], f"A,B final state mismatch: {state}")
+        check_history_identity(project, ["commit", "commit", "undo", "undo", "redo", "redo"],
+                               ["r2", "r3", "r3", "r2", "r2", "r3"], "A,B")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 2: B single then A multi, undo undo redo redo.
+    ws, project = fresh_workshop("m431-mixed-ba-")
+    try:
+        original = content_snapshot(project)
+        b_commit = single_b_plank(project, "r1")
+        require(b_commit["revision"] == "r2", f"B first revision mismatch: {b_commit}")
+        b_only = content_snapshot(project)
+        a_commit = commit_multi_a(project, "r2")
+        require(a_commit["revision"] == "r3", f"A second revision mismatch: {a_commit}")
+        b_plus_a = content_snapshot(project)
+        rc, u1 = history_request(project, "history.undo", "r3")
+        require(rc == 0 and u1.get("ok") and u1["revision"] == "r4" and u1["result"].get("transaction_id") == "r3",
+                f"B,A undo A failed: {u1}")
+        assert_content_snapshot(project, b_only, "B,A undo A")
+        rc, u2 = history_request(project, "history.undo", "r4")
+        require(rc == 0 and u2.get("ok") and u2["revision"] == "r5" and u2["result"].get("transaction_id") == "r2",
+                f"B,A undo B failed: {u2}")
+        assert_content_snapshot(project, original, "B,A undo B")
+        rc, r1 = history_request(project, "history.redo", "r5")
+        require(rc == 0 and r1.get("ok") and r1["revision"] == "r6" and r1["result"].get("transaction_id") == "r2",
+                f"B,A redo B failed: {r1}")
+        assert_content_snapshot(project, b_only, "B,A redo B")
+        rc, r2 = history_request(project, "history.redo", "r6")
+        require(rc == 0 and r2.get("ok") and r2["revision"] == "r7" and r2["result"].get("transaction_id") == "r3",
+                f"B,A redo A failed: {r2}")
+        assert_content_snapshot(project, b_plus_a, "B,A redo A")
+        require(history_state(project).get("redo_stack") == [], "B,A redo stack not empty")
+        check_history_identity(project, ["commit", "commit", "undo", "undo", "redo", "redo"],
+                               ["r2", "r3", "r3", "r2", "r2", "r3"], "B,A")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 3: A then B editing the same document.
+    ws, project = fresh_workshop("m431-mixed-same-")
+    try:
+        original = content_snapshot(project)
+        commit_multi_a(project, "r1")
+        a_only = content_snapshot(project)
+        b_commit = single_b_same_scene(project, "r2")
+        require(b_commit["revision"] == "r3", f"same-document B revision mismatch: {b_commit}")
+        b_bytes = content_snapshot(project)
+        require(b_bytes["content/scenes/workshop_b.scene.json"] != a_only["content/scenes/workshop_b.scene.json"],
+                "same-document B did not change scene bytes")
+        rc, u1 = history_request(project, "history.undo", "r3")
+        require(rc == 0 and u1.get("ok") and u1["revision"] == "r4", f"same-doc undo B failed: {u1}")
+        assert_content_snapshot(project, a_only, "same-doc undo B restores A bytes")
+        rc, u2 = history_request(project, "history.undo", "r4")
+        require(rc == 0 and u2.get("ok") and u2["revision"] == "r5", f"same-doc undo A failed: {u2}")
+        assert_content_snapshot(project, original, "same-doc undo A restores original")
+        rc, r1 = history_request(project, "history.redo", "r5")
+        require(rc == 0 and r1.get("ok") and r1["revision"] == "r6", "same-doc redo A failed")
+        assert_content_snapshot(project, a_only, "same-doc redo A")
+        rc, r2 = history_request(project, "history.redo", "r6")
+        require(rc == 0 and r2.get("ok") and r2["revision"] == "r7", "same-doc redo B failed")
+        assert_content_snapshot(project, b_bytes, "same-doc redo B")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequences 4/5: new single or multi commit clears the redo branch.
+    for kind in ("single_after_a_undo", "multi_after_b_undo"):
+        ws, project = fresh_workshop(f"m431-branch-{kind}-")
+        try:
+            if kind == "single_after_a_undo":
+                commit_multi_a(project, "r1")
+                rc, undo = history_request(project, "history.undo", "r2")
+                require(rc == 0 and undo.get("ok") and undo["revision"] == "r3", "branch setup A undo failed")
+                b_commit = single_b_plank(project, "r3")
+                require(b_commit["revision"] == "r4", f"branch new single commit revision mismatch: {b_commit}")
+                new_state = content_snapshot(project)
+            else:
+                single_b_plank(project, "r1")
+                rc, undo = history_request(project, "history.undo", "r2")
+                require(rc == 0 and undo.get("ok") and undo["revision"] == "r3", "branch setup B undo failed")
+                a_commit = commit_multi_a(project, "r3")
+                require(a_commit["revision"] == "r4", f"branch new multi commit revision mismatch: {a_commit}")
+                new_state = content_snapshot(project)
+            rc, cleared = history_request(project, "history.redo", "r4")
+            require(rc == 1 and code_of(cleared) == "BOBA_NOTHING_TO_REDO", f"{kind}: redo branch not cleared: {cleared}")
+            assert_content_snapshot(project, new_state, f"{kind} redo refused")
+            state = history_state(project)
+            require(state["revision"] == "r4" and state.get("redo_stack") == [] and len(state["history"]) == 3,
+                    f"{kind}: branch state mismatch: {state}")
+        finally:
+            shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 6a: pre-upgrade single-history field-value fixture, then A.
+    ws, project = fresh_workshop("m431-legacy-field-")
+    try:
+        original = content_snapshot(project)
+        target = project / "content/scenes/workshop_b.scene.json"
+        original_bytes = target.read_bytes()
+        changed_obj = json.loads(original_bytes)
+        for node in changed_obj["nodes"]:
+            if node["id"] == "station":
+                for comp in node["components"]:
+                    if comp["id"] == "inventory":
+                        comp["fields"]["inventory.wood"] = 4
+        changed_bytes = (json.dumps(changed_obj, indent=2, sort_keys=True) + "\n").encode()
+        target.write_bytes(changed_bytes)
+        legacy_state = {
+            "format": "boba.state.v1", "revision": "r2", "next_revision": 3, "next_draft": 1, "next_report": 1,
+            "history": [{
+                "revision": "r2", "previous": "r1", "kind": "commit",
+                "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                "node": "station", "component": "inventory", "type_id": "workshop.inventory",
+                "field": "inventory.wood", "before": 3, "after": 4,
+                "before_hash": hashlib.sha256(original_bytes).hexdigest(),
+                "after_hash": hashlib.sha256(changed_bytes).hexdigest(), "undo_of": "",
+            }],
+        }
+        (project / ".boba").mkdir(exist_ok=True)
+        (project / ".boba/state.json").write_text(json.dumps(legacy_state, indent=2, sort_keys=True) + "\n")
+        legacy_applied = content_snapshot(project)
+        a_commit = commit_multi_a(project, "r2")
+        require(a_commit["revision"] == "r3", f"legacy field + A revision mismatch: {a_commit}")
+        both = content_snapshot(project)
+        rc, undo_a = history_request(project, "history.undo", "r3")
+        require(rc == 0 and undo_a.get("ok") and undo_a["revision"] == "r4", f"legacy field undo A failed: {undo_a}")
+        assert_content_snapshot(project, legacy_applied, "legacy field undo A")
+        rc, undo_legacy = history_request(project, "history.undo", "r4")
+        require(rc == 0 and undo_legacy.get("ok") and undo_legacy["revision"] == "r5",
+                f"legacy field undo legacy commit failed: {undo_legacy}")
+        assert_content_snapshot(project, original, "legacy field undo legacy commit")
+        rc, redo_legacy = history_request(project, "history.redo", "r5")
+        require(rc == 0 and redo_legacy.get("ok") and redo_legacy["revision"] == "r6",
+                f"legacy field redo legacy commit failed: {redo_legacy}")
+        assert_content_snapshot(project, legacy_applied, "legacy field redo legacy commit")
+        rc, redo_a = history_request(project, "history.redo", "r6")
+        require(rc == 0 and redo_a.get("ok") and redo_a["revision"] == "r7",
+                f"legacy field redo A failed: {redo_a}")
+        assert_content_snapshot(project, both, "legacy field redo A")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 6b: legacy document-form history (pre-upgrade shape) then A.
+    ws, project = fresh_workshop("m431-legacy-doc-")
+    try:
+        original = content_snapshot(project)
+        single_b_plank(project, "r1")
+        legacy_applied = content_snapshot(project)
+        state_path = project / ".boba/state.json"
+        state_obj = json.loads(state_path.read_text())
+        require(len(state_obj["history"]) == 1, "legacy doc fixture setup history mismatch")
+        state_obj["history"][0].pop("changes", None)
+        state_obj["history"][0].pop("txn_id", None)
+        state_path.write_text(json.dumps(state_obj, indent=2, sort_keys=True) + "\n")
+        a_commit = commit_multi_a(project, "r2")
+        require(a_commit["revision"] == "r3", f"legacy doc + A revision mismatch: {a_commit}")
+        both = content_snapshot(project)
+        rc, undo_a = history_request(project, "history.undo", "r3")
+        require(rc == 0 and undo_a.get("ok") and undo_a["revision"] == "r4", f"legacy doc undo A failed: {undo_a}")
+        assert_content_snapshot(project, legacy_applied, "legacy doc undo A")
+        rc, undo_legacy = history_request(project, "history.undo", "r4")
+        require(rc == 0 and undo_legacy.get("ok") and undo_legacy["revision"] == "r5",
+                f"legacy doc undo legacy commit failed: {undo_legacy}")
+        assert_content_snapshot(project, original, "legacy doc undo legacy commit")
+        rc, redo_legacy = history_request(project, "history.redo", "r5")
+        require(rc == 0 and redo_legacy.get("ok") and redo_legacy["revision"] == "r6",
+                f"legacy doc redo legacy commit failed: {redo_legacy}")
+        assert_content_snapshot(project, legacy_applied, "legacy doc redo legacy commit")
+        rc, redo_a = history_request(project, "history.redo", "r6")
+        require(rc == 0 and redo_a.get("ok") and redo_a["revision"] == "r7", f"legacy doc redo A failed: {redo_a}")
+        assert_content_snapshot(project, both, "legacy doc redo A")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 6c: preserved legacy undo record remains navigable with new transactions.
+    ws, project = fresh_workshop("m431-legacy-undo-")
+    try:
+        original = content_snapshot(project)
+        target = project / "content/scenes/workshop_b.scene.json"
+        original_bytes = target.read_bytes()
+        changed_obj = json.loads(original_bytes)
+        for node in changed_obj["nodes"]:
+            if node["id"] == "station":
+                for comp in node["components"]:
+                    if comp["id"] == "inventory":
+                        comp["fields"]["inventory.wood"] = 4
+        changed_bytes = (json.dumps(changed_obj, indent=2, sort_keys=True) + "\n").encode()
+        target.write_bytes(original_bytes)
+        legacy_state = {
+            "format": "boba.state.v1", "revision": "r3", "next_revision": 4, "next_draft": 1, "next_report": 1,
+            "history": [
+                {
+                    "revision": "r2", "previous": "r1", "kind": "commit",
+                    "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                    "node": "station", "component": "inventory", "type_id": "workshop.inventory",
+                    "field": "inventory.wood", "before": 3, "after": 4,
+                    "before_hash": hashlib.sha256(original_bytes).hexdigest(),
+                    "after_hash": hashlib.sha256(changed_bytes).hexdigest(), "undo_of": "",
+                },
+                {
+                    "revision": "r3", "previous": "r2", "kind": "undo",
+                    "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                    "node": "station", "component": "inventory", "type_id": "workshop.inventory",
+                    "field": "inventory.wood", "before": 4, "after": 3,
+                    "before_hash": hashlib.sha256(changed_bytes).hexdigest(),
+                    "after_hash": hashlib.sha256(original_bytes).hexdigest(), "undo_of": "r2",
+                },
+            ],
+        }
+        (project / ".boba").mkdir(exist_ok=True)
+        (project / ".boba/state.json").write_text(json.dumps(legacy_state, indent=2, sort_keys=True) + "\n")
+        rc, summary = request(project, "project.summary")
+        require(rc == 0 and summary.get("ok") and summary["revision"] == "r3", f"legacy undo fixture unreadable: {summary}")
+        a_commit = commit_multi_a(project, "r3")
+        require(a_commit["revision"] == "r4", f"legacy undo + A revision mismatch: {a_commit}")
+        both = content_snapshot(project)
+        rc, undo_a = history_request(project, "history.undo", "r4")
+        require(rc == 0 and undo_a.get("ok") and undo_a["revision"] == "r5", f"legacy undo head undo A failed: {undo_a}")
+        assert_content_snapshot(project, original, "legacy undo head undo A")
+        rc, undo_legacy_undo = history_request(project, "history.undo", "r5")
+        require(rc == 0 and undo_legacy_undo.get("ok") and undo_legacy_undo["revision"] == "r6",
+                f"legacy undo record reversal failed: {undo_legacy_undo}")
+        target_now = project / "content/scenes/workshop_b.scene.json"
+        require(target_now.read_bytes() == changed_bytes, "legacy undo reversal did not restore committed legacy bytes")
+        rc, redo_legacy_undo = history_request(project, "history.redo", "r6")
+        require(rc == 0 and redo_legacy_undo.get("ok") and redo_legacy_undo["revision"] == "r7",
+                f"legacy undo record redo failed: {redo_legacy_undo}")
+        require(target_now.read_bytes() == original_bytes, "legacy undo redo did not restore post-undo bytes")
+        rc, redo_a = history_request(project, "history.redo", "r7")
+        require(rc == 0 and redo_a.get("ok") and redo_a["revision"] == "r8", f"legacy undo redo A failed: {redo_a}")
+        assert_content_snapshot(project, both, "legacy undo redo A")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 6d: an old record that cannot be reconstructed reports explicitly
+    # and never mutates state/files or silently skips to an older edit.
+    ws, project = fresh_workshop("m431-legacy-insufficient-")
+    try:
+        target = project / "content/scenes/workshop_b.scene.json"
+        original_bytes = target.read_bytes()
+        wood4_obj = json.loads(original_bytes)
+        wood5_obj = json.loads(original_bytes)
+        for node in wood4_obj["nodes"]:
+            if node["id"] == "station":
+                for comp in node["components"]:
+                    if comp["id"] == "inventory":
+                        comp["fields"]["inventory.wood"] = 4
+                        break
+        for node in wood5_obj["nodes"]:
+            if node["id"] == "station":
+                for comp in node["components"]:
+                    if comp["id"] == "inventory":
+                        comp["fields"]["inventory.wood"] = 5
+                        break
+        wood4_bytes = (json.dumps(wood4_obj, indent=2, sort_keys=True) + "\n").encode()
+        wood5_bytes = (json.dumps(wood5_obj, indent=2, sort_keys=True) + "\n").encode()
+        target.write_bytes(wood5_bytes)
+        bogus_hash = "0" * 64
+        legacy_bad = {
+            "format": "boba.state.v1", "revision": "r3", "next_revision": 4, "next_draft": 1, "next_report": 1,
+            "history": [
+                {
+                    "revision": "r2", "previous": "r1", "kind": "commit",
+                    "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                    "node": "station", "component": "inventory", "type_id": "workshop.inventory",
+                    "field": "inventory.wood", "before": 3, "after": 4,
+                    "before_hash": hashlib.sha256(original_bytes).hexdigest(),
+                    "after_hash": hashlib.sha256(wood4_bytes).hexdigest(), "undo_of": "",
+                },
+                {
+                    "revision": "r3", "previous": "r2", "kind": "commit",
+                    "path": "content/scenes/workshop_b.scene.json", "scene": "scene.workshop_b",
+                    "node": "station", "component": "inventory", "type_id": "workshop.inventory",
+                    "field": "inventory.wood", "before": 4, "after": 5,
+                    "before_hash": bogus_hash,
+                    "after_hash": hashlib.sha256(wood5_bytes).hexdigest(), "undo_of": "",
+                },
+            ],
+        }
+        (project / ".boba").mkdir(exist_ok=True)
+        state_path = project / ".boba/state.json"
+        state_path.write_text(json.dumps(legacy_bad, indent=2, sort_keys=True) + "\n")
+        state_before = state_path.read_bytes()
+        content_before = content_snapshot(project)
+        rc, broken = history_request(project, "history.undo", "r3")
+        require(rc == 3 and code_of(broken) == "BOBA_HISTORY_CORRUPT",
+                f"insufficient legacy record not reported explicitly: rc={rc} {broken}")
+        require(state_path.read_bytes() == state_before, "insufficient legacy undo mutated state")
+        assert_content_snapshot(project, content_before, "insufficient legacy undo left files untouched")
+        require(json.loads(state_path.read_text())["revision"] == "r3", "insufficient legacy undo advanced revision")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Sequence 7: external edits before undo/redo refuse without overwriting or advancing history.
+    ws, project = fresh_workshop("m431-external-conflict-")
+    try:
+        pristine_ws, pristine_project = fresh_workshop("m431-external-pristine-")
+        try:
+            original = content_snapshot(pristine_project)
+        finally:
+            shutil.rmtree(pristine_ws, ignore_errors=True)
+        commit_multi_a(project, "r1")
+        a_only = content_snapshot(project)
+        single_b_plank(project, "r2")
+        a_plus_b = content_snapshot(project)
+        plank_path = project / "content/resources/recipe_plank.resource.json"
+        external_bytes = b'{"external": "edited"}\n'
+        plank_path.write_bytes(external_bytes)
+        state_before = (project / ".boba/state.json").read_bytes()
+        rc, refused = history_request(project, "history.undo", "r3")
+        require(rc == 1 and code_of(refused) == "BOBA_CONFLICT", f"external undo not refused: {refused}")
+        require(plank_path.read_bytes() == external_bytes, "refused undo overwrote external bytes")
+        require((project / ".boba/state.json").read_bytes() == state_before, "refused undo advanced state")
+        planks_a = a_only["content/resources/recipe_plank.resource.json"]
+        planks_b = a_plus_b["content/resources/recipe_plank.resource.json"]
+        plank_path.write_bytes(planks_b)
+        rc, undo_b = history_request(project, "history.undo", "r3")
+        require(rc == 0 and undo_b.get("ok") and undo_b["revision"] == "r4", f"restored undo B failed: {undo_b}")
+        assert_content_snapshot(project, a_only, "undo B restores A-only snapshot")
+        # External edit to B's target before redo B.
+        plank_path.write_bytes(b'{"external": "redo blocked"}\n')
+        state_before_redo = (project / ".boba/state.json").read_bytes()
+        rc, refused_redo = history_request(project, "history.redo", "r4")
+        require(rc == 1 and code_of(refused_redo) == "BOBA_CONFLICT", f"external redo not refused: {refused_redo}")
+        require(plank_path.read_bytes() == b'{"external": "redo blocked"}\n', "refused redo overwrote external bytes")
+        require((project / ".boba/state.json").read_bytes() == state_before_redo, "refused redo advanced state")
+        plank_path.write_bytes(planks_a)
+        rc, redo_b = history_request(project, "history.redo", "r4")
+        require(rc == 0 and redo_b.get("ok") and redo_b["revision"] == "r5", f"redo B after clearing external edit failed: {redo_b}")
+        assert_content_snapshot(project, a_plus_b, "redo B restores A+B snapshot")
+        rc, undo_b2 = history_request(project, "history.undo", "r5")
+        require(rc == 0 and undo_b2.get("ok") and undo_b2["revision"] == "r6", "undo B for external A test failed")
+        # External edit to A's scene before undo A.
+        target_scene = project / "content/scenes/workshop_b.scene.json"
+        scene_a = a_only["content/scenes/workshop_b.scene.json"]
+        target_scene.write_bytes(scene_a + b" ")
+        state_before_a_undo = (project / ".boba/state.json").read_bytes()
+        rc, refused_a = history_request(project, "history.undo", "r6")
+        require(rc == 1 and code_of(refused_a) == "BOBA_CONFLICT", f"external A undo not refused: {refused_a}")
+        require(target_scene.read_bytes() == scene_a + b" ", "refused A undo overwrote external scene")
+        require((project / ".boba/state.json").read_bytes() == state_before_a_undo, "refused A undo advanced state")
+        target_scene.write_bytes(scene_a)
+        rc, undo_a = history_request(project, "history.undo", "r6")
+        require(rc == 0 and undo_a.get("ok") and undo_a["revision"] == "r7", f"undo A after clearing external edit failed: {undo_a}")
+        assert_content_snapshot(project, original, "undo A restores original snapshot")
+        # Reused destination path before redo A.
+        apprentice = project / "content/resources/apprentice.resource.json"
+        require(not apprentice.exists(), "undo A left created apprentice file")
+        reuse_bytes = b'{"external": "reused path"}\n'
+        apprentice.write_bytes(reuse_bytes)
+        state_before_reuse_redo = (project / ".boba/state.json").read_bytes()
+        rc, refused_reuse = history_request(project, "history.redo", "r7")
+        require(rc == 1 and code_of(refused_reuse) == "BOBA_CONFLICT", f"reused-path redo A not refused: {refused_reuse}")
+        require(apprentice.read_bytes() == reuse_bytes, "refused redo A overwrote reused external file")
+        require((project / ".boba/state.json").read_bytes() == state_before_reuse_redo, "refused redo A advanced state")
+        apprentice.unlink()
+        rc, redo_a = history_request(project, "history.redo", "r7")
+        require(rc == 0 and redo_a.get("ok") and redo_a["revision"] == "r8", f"redo A after clearing reused path failed: {redo_a}")
+        assert_content_snapshot(project, a_only, "redo A restores A-only snapshot")
+        rc, redo_b_final = history_request(project, "history.redo", "r8")
+        require(rc == 0 and redo_b_final.get("ok") and redo_b_final["revision"] == "r9", f"final redo B failed: {redo_b_final}")
+        assert_content_snapshot(project, a_plus_b, "final redo B restores A+B snapshot")
+        print("ok   - mixed single/multi history follows chronological edit order, legacy records remain navigable, external edits refuse")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_workshop_atomic_story()
@@ -1384,6 +1869,7 @@ def main():
     case_final_cycle_and_batch_limits()
     case_retries_conflicts_and_stale_inputs()
     case_undo_redo_history_and_external_edits()
+    case_mixed_history_chronology_and_legacy()
     case_reader_race_crash_recovery_and_io_failures()
     print("m43 transaction cases OK")
     return 0

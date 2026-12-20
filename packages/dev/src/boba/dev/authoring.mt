@@ -1611,9 +1611,16 @@ public function handle_draft_commit(
                 pass
         var target_abs = try project_mod.resolve_existing_path(project.root.as_str(), dres.path.as_str())
         defer: target_abs.release()
-        var current_disk_hash = io_util.sha256_file(target_abs.as_str()) else as failure:
-            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-        defer: current_disk_hash.release()
+        var before_disk_text = fs.read_text(target_abs.as_str()) else as failure:
+            var read_msg = string.String.create()
+            read_msg.append("cannot read source resource document: ")
+            read_msg.append(failure.message.as_str())
+            failure.release()
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = errors.RuntimeError(
+                code = string.String.from_str("BOBA_IO"), message = read_msg,
+            ))
+        defer: before_disk_text.release()
+        var current_disk_hash = io_util.sha256_text(before_disk_text.as_str())
         if not current_disk_hash.as_str().equal(dres.base_hash.as_str()):
             var diag = protocol.diag_with_target("BOBA_CONFLICT", "source resource document changed outside Boba", array[str, 1](dres.path.as_str()).as_span())
             return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
@@ -1626,6 +1633,20 @@ public function handle_draft_commit(
         defer: previous_revision.release()
         var before_document_json = resource_mod.resource_document_to_json(dres.base_doc)
         var after_document_json = resource_mod.resource_document_to_json(dres.current_doc)
+        var single_entries = vec.Vec[changeset.ChangeEntry].create()
+        defer: changeset.release_change_entries(ref_of(single_entries))
+        single_entries.push(changeset.ChangeEntry(
+            path = string.String.from_str(dres.path.as_str()),
+            doc_kind = string.String.from_str("resource"),
+            stable_id = string.String.from_str(dres.resource_id.as_str()),
+            exists_before = true,
+            exists_after = true,
+            before_hash = string.String.from_str(dres.base_hash.as_str()),
+            after_hash = string.String.from_str(after_hash.as_str()),
+            before_text = string.String.from_str(before_disk_text.as_str()),
+            after_text = string.String.from_str(rendered.as_str()),
+        ))
+        var single_changes = changeset.change_entries_to_json(single_entries)
         var rec = state_mod.CommitRecord(
             revision = string.String.from_str(new_revision.as_str()),
             previous = string.String.from_str(previous_revision.as_str()),
@@ -1644,9 +1665,9 @@ public function handle_draft_commit(
             edit_kind = string.String.from_str(rchange.kind.as_str()),
             before_document = before_document_json,
             after_document = after_document_json,
-            txn_id = string.String.create(),
+            txn_id = string.String.from_str(new_revision.as_str()),
             redo_of = string.String.create(),
-            changes = json.make_null(),
+            changes = single_changes,
         )
         st.history.push(rec)
         clear_redo_stack(ref_of(st))
@@ -1710,9 +1731,16 @@ public function handle_draft_commit(
             pass
     var target_abs = try project_mod.resolve_existing_path(project.root.as_str(), changed_doc.path.as_str())
     defer: target_abs.release()
-    var current_disk_hash = io_util.sha256_file(target_abs.as_str()) else as failure:
-        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
-    defer: current_disk_hash.release()
+    var before_disk_text = fs.read_text(target_abs.as_str()) else as failure:
+        var read_msg = string.String.create()
+        read_msg.append("cannot read source scene document: ")
+        read_msg.append(failure.message.as_str())
+        failure.release()
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = errors.RuntimeError(
+            code = string.String.from_str("BOBA_IO"), message = read_msg,
+        ))
+    defer: before_disk_text.release()
+    var current_disk_hash = io_util.sha256_text(before_disk_text.as_str())
     if not current_disk_hash.as_str().equal(changed_doc.base_hash.as_str()):
         var diag = protocol.diag_with_target("BOBA_CONFLICT", "source document changed outside Boba", array[str, 1](changed_doc.path.as_str()).as_span())
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
@@ -1725,6 +1753,20 @@ public function handle_draft_commit(
     defer: previous_revision.release()
     var before_document_json = composition.scene_document_to_json(changed_doc.base_doc)
     var after_document_json = composition.scene_document_to_json(changed_doc.current_doc)
+    var single_entries = vec.Vec[changeset.ChangeEntry].create()
+    defer: changeset.release_change_entries(ref_of(single_entries))
+    single_entries.push(changeset.ChangeEntry(
+        path = string.String.from_str(changed_doc.path.as_str()),
+        doc_kind = string.String.from_str("scene"),
+        stable_id = string.String.from_str(changed_doc.scene_id.as_str()),
+        exists_before = true,
+        exists_after = true,
+        before_hash = string.String.from_str(changed_doc.base_hash.as_str()),
+        after_hash = string.String.from_str(after_hash.as_str()),
+        before_text = string.String.from_str(before_disk_text.as_str()),
+        after_text = string.String.from_str(rendered.as_str()),
+    ))
+    var single_changes = changeset.change_entries_to_json(single_entries)
     var rec = state_mod.CommitRecord(
         revision = string.String.from_str(new_revision.as_str()),
         previous = string.String.from_str(previous_revision.as_str()),
@@ -1743,9 +1785,9 @@ public function handle_draft_commit(
         edit_kind = string.String.from_str(change.kind.as_str()),
         before_document = before_document_json,
         after_document = after_document_json,
-        txn_id = string.String.create(),
+        txn_id = string.String.from_str(new_revision.as_str()),
         redo_of = string.String.create(),
-        changes = json.make_null(),
+        changes = single_changes,
     )
     st.history.push(rec)
     clear_redo_stack(ref_of(st))
