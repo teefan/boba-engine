@@ -323,3 +323,47 @@
   resolved document origins and owner-qualified addresses, so unrelated
   same-named instances do not block and real nested/inherited references reject
   with owner/document identity lists.
+
+## M4.3 atomic authoring decisions
+
+- **Explicit multi-mode opt-in.** `draft.begin` defaults to `single` and keeps
+  M4.2 single-change/one-document rejection behavior; `args.mode = "multi"`
+  enables `draft.batch`, creation/variant/apply operations and atomic
+  multi-document commit/undo/redo. Old drafts without `mode` load as single.
+- **Candidate first, then publication.** Multi batch children apply in order to
+  an isolated candidate built from one coherent committed snapshot plus the
+  draft overlay. Later operations see earlier creations (create-before-use).
+  Per-child errors identify operation index/address/code/cause; final-state
+  validation errors identify the final phase and involved operations. Failed
+  batches leave draft bytes/version/evidence/files/history unchanged. Batch
+  allowlisting prevents capacity escalation (no nested batches, commit,
+  history, runner or observe ops).
+- **Coherent Boba readers.** All project-dependent requests take `.boba/lock`
+  shared for reads and exclusive for mutations; the whole read is covered.
+  Pending old recovery or journal causes upgrade to exclusive recovery then
+  reload. Unmanaged external readers are explicitly not synchronized.
+- **One durable decision for the whole changeset.** `boba.transaction.v1`
+  stages exact new and original bytes plus manifest/state/history/receipt; an
+  atomic manifest rewrite with `"decision": true` is the point of no return.
+  Before it recovery discards staging; after it recovery rolls forward the
+  complete state, removing only transaction-owned staging. Unknown external
+  contents or corrupt staged bytes fail closed (`BOBA_RECOVERY_CONFLICT`);
+  post-decision I/O failures return `BOBA_RECOVERY_REQUIRED` preserving the
+  journal. Receipts close the response-loss/consumed-draft retry window.
+- **Logical transaction history.** One commit revision/record carries exact
+  changes bytes/hashes/existence with a transaction id. Undo/redo append new
+  monotonic revisions over whole transactions, revalidate candidate
+  catalogs/references/playable roots, reject externally modified created files
+  or reused redo destinations, and maintain a durable redo stack cleared by a
+  normal commit (not by failed commits/previews/discards). Old histories and
+  single-file recovery records remain readable and honored.
+- **Preview and apply separation.** `scene.override.apply_preview` remains
+  read-only and preserves legacy fields while adding named source/destination
+  assignments and compound preview. `scene.override.apply` recomputes the
+  current source override and upstream destination and never trusts stale
+  preview data.
+- **Scope limits.** No general delete/bulk move/global reference rewrite,
+  automatic merge, M4.4 migrations, editor UI, rendering, MCP/model
+  integrations, binary packing/importers or fourth game. General cross-document
+  edits require an explicit multi draft; standalone single-mode behavior and
+  old clients remain intact.

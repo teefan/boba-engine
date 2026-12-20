@@ -178,6 +178,10 @@ The main operations are documented with request/response fields in
 `scene.instance.make_unique`, `scene.instance.unpack`, `draft.validate`,
 `draft.diff`, `draft.commit`, `history.undo`.
 
+M4.3 multi-document transactions add explicit `draft.batch`, shared/exclusive
+reader locking, a durable journal/commit point, replayable receipts and
+transaction-wide undo/redo; see `docs/transactions.md`.
+
 Transaction guarantees:
 
 - Drafts persist authored documents (`base`/`current` JSON) plus edit metadata;
@@ -228,12 +232,17 @@ undo restores the exact original authored instance.
 
 ## Unsupported operations
 
-- Cross-document apply is preview-only (`scene.override.apply_preview` reports
-  `preview_only: true`, `applied: false`, destination, removed override and
-  affected fields). A true multi-document apply belongs to M4.3.
+- M4.3 implements cross-document apply atomically via explicit multi-mode
+  drafts and `draft.batch` / `scene.override.apply` (see
+  `docs/transactions.md`). `scene.override.apply_preview` remains preview-only
+  (`preview_only: true`, `applied: false`) and reports named
+  `destination_assignment`, `source_override_to_remove`, legacy
+  `override_to_remove` and `compound_preview`.
 - No separate reusable asset definition file; `make_unique` creates a private
   inline definition, not a new file.
-- No apply-to-base-and-revert operation; M4.3.
+- M4.3 adds `scene.override.apply` (promote selected explicit override into an
+  upstream layer and remove the source override) and `scene.variant.create`;
+  general apply-to-base for non-override fields is not supported.
 - M4.1 detach operations target instances authored directly in the selected
   document's scope (paths containing `/` inside another scene document are
   rejected with a clear multi-document diagnostic).

@@ -422,14 +422,20 @@ Field validation reuses existing codes: `BOBA_TYPE`, `BOBA_RANGE`,
   working while another generation is loaded or the external catalog is
   replaced; a failed reload/attach leaves the World's last good generation
   usable. `World.release()` releases its resources with its own state.
-- File creation/rename/move is sufficient in M4.2; multi-file rename/delete and
-  automatic cross-document reference rewriting are not implemented.
+- M4.2 moved files by rewriting them; M4.3 supports atomic creation of new
+  resource/scene documents and removal of unchanged created files on undo.
+  General file deletion, bulk moves and automatic cross-document reference
+  rewriting are not implemented.
 - Resource values are independent typed records (variants + references), not a
   formula/expression language; there is no cross-resource numeric computation.
 - `resource.impact` is a structural preview; it deliberately does not claim
   measured gameplay results and does not execute runners.
-- Cross-document apply remains preview-only until M4.3; migrations are
-  M4.4; resource management/binary packing/importers/editor UI are deferred.
+- M4.3 adds atomic multi-document apply through explicit multi-mode drafts and
+  `draft.batch` (including `resource.create`, `resource.duplicate`,
+  `resource.variant.create`, `scene.variant.create`, `scene.override.apply` and
+  transaction-wide undo/redo); see `docs/transactions.md`. Preview operations
+  remain non-writing. Migrations are M4.4; binary packing/importers/editor UI
+  are deferred.
 - Live `mtc.inspect.v1` remains blocked on pinned `mtc 0.39.1`; resource
   declarations are discovered through the explicit legacy `mtc parse` mode
   and reported with the existing blocked/legacy metadata status.

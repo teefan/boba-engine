@@ -67,12 +67,15 @@ Discovery (`observe`): `capabilities`, `project.summary`, `schema.describe`,
 `resource.references`, `resource.impact`, `graph.resolve`, `report.list`,
 `report.get`.
 
-Authoring: `draft.begin` (edit), `property.set` (edit),
-`scene.override.revert` (edit), `scene.instance.make_unique` (edit),
-`scene.instance.unpack` (edit), `resource.field.set` (edit),
-`resource.override.revert` (edit), `draft.validate` (edit), `draft.diff`
-(edit), `draft.commit` (commit), `draft.discard` (edit), `history.undo`
-(commit).
+Authoring: `draft.begin` (edit; optional `args.mode` = `"single"` default or
+`"multi"`), `draft.batch` (edit, multi only), `property.set` (edit),
+`scene.override.revert` (edit), `scene.override.apply` (edit),
+`scene.variant.create` (edit), `scene.instance.make_unique` (edit),
+`scene.instance.unpack` (edit), `resource.create` (edit),
+`resource.duplicate` (edit), `resource.variant.create` (edit),
+`resource.field.set` (edit), `resource.override.revert` (edit),
+`draft.validate` (edit), `draft.diff` (edit), `draft.commit` (commit),
+`draft.discard` (edit), `history.undo` (commit), `history.redo` (commit).
 
 Runtime/evidence (`simulate`): `runtime.legal_actions`, `runtime.seed`,
 `runtime.reset`, `runtime.step`, `runtime.replay`, `runtime.inspect`,
@@ -84,7 +87,9 @@ required capability, lock/mutation flag, idempotency, and reversibility.
 
 Discovery operations (`capabilities`, `project.summary`, `project.check`,
 `schema.describe`, `scene.inspect`, `property.inspect`, `scene.impact`,
-`scene.override.apply_preview`, `graph.resolve`, `report.list`, `report.get`)
+`scene.override.apply_preview`, `resource.list`, `resource.inspect`,
+`resource.references`, `resource.impact`, `graph.resolve`, `report.list`,
+`report.get`)
 never execute game runners. Runner execution is limited to `simulate`
 operations through the configured trusted runner binary boundary; missing/stale
 runner or manifest is rejected. New query and preview paths therefore work
@@ -233,14 +238,19 @@ also need rewriting, it rejects with `BOBA_OUTSIDE_REFERENCE` and lists
 
 ### `draft.validate`, `draft.diff`, `draft.commit`, `history.undo`
 
-`draft.diff` and `draft.validate` return `changes` and `source_changes` (typed
-authored source operation: `kind`, `instance_path`, `node`, `component`,
-`type`, `field`, `before`, `after`) separately from `effective_changes` and
+`draft.diff` and `draft.validate` return grouped `documents`, `changes` and
+`source_changes` (typed authored source operations including creation kinds
+`resource.create`, `resource.duplicate`, `resource.variant.create`,
+`scene.variant.create` and apply kinds) separately from
+`effective_changes`/`indirect_effective_changes` and
 `effective_change_count` (resolved field consequences across draft scenes).
 `change_count` counts source operations; `changed_document_count` counts
-distinct source documents. `draft.validate` adds `evidence` containing
-`schema_fingerprint`, `runner_fingerprint`, per-document
-`scene/path/base_hash/current_hash`, and playable root `resolved_hash` values.
+distinct source documents. `draft.validate` adds `coverage` (`documents`, `resources`,
+`changed_documents`, `affected_playable_roots`), `affected_playable_roots`,
+`evidence_identity`, and `evidence` containing `schema_fingerprint`,
+`runner_fingerprint`, per-document `scene/path/base_hash/current_hash`,
+`resource_documents`, `resources_fingerprint`, `roots`, `scenario_identity`,
+`executable_identity` and `changeset_fingerprint`.
 
 `draft.commit` preserves the one-change guard for independent edits, validates
 and rechecks all committed scene hashes and the scene file set under the
@@ -251,6 +261,65 @@ forms in durable history. `history.undo` restores the exact authored document
 (override, revert, make-unique or unpack) and records an inverse revision;
 old v1 `drafts.json` and `state.json` history entries without the new optional
 fields remain readable.
+
+## Atomic transactions (M4.3)
+
+M4.3 adds explicit multi-mode drafts, ordered batch edits, creation/variant
+operations, scene override promotion, durable multi-document publication and
+transaction-wide undo/redo. See `docs/transactions.md` for the full state
+machine, crash matrix and examples.
+
+- `draft.begin` accepts `args.mode` (`"single"` default or `"multi"`; unknown
+  modes reject `BOBA_DOCUMENT_FIELD`). Response includes `mode`, `transaction`,
+  `base_revision`, `base_*_fingerprint`, and `draft_version`/`version` (`0`).
+- `draft.batch` takes `{operations:[{op,args}]}` with request `transaction`,
+  `expected_revision`, `expected_draft_version` and optional
+  `idempotency_key`. Children apply in order to an isolated candidate; the
+  draft is saved and version-bumped once only on total success. Per-child
+  failures return `operation_index`, `index`, `operation`, qualified `address`,
+  `code`, `message` and `cause`; final-state failures add `phase:"final_state"`
+  and `involved_operations`. Allowed children: `property.set`,
+  `scene.override.revert`, `scene.override.apply`, `scene.variant.create`,
+  `resource.field.set`, `resource.override.revert`, `resource.create`,
+  `resource.duplicate`, `resource.variant.create`. Nested batches, commit,
+  history, runtime/scenario, observe and unknown ops reject
+  (`BOBA_CHILD_OP_FORBIDDEN`/`BOBA_UNKNOWN_OP`).
+- `draft.diff` groups source changes under `documents:[{path,kind,stable_id,
+  changes}]` alongside `source_changes`/`changes`, and lists
+  `indirect_effective_changes`/`effective_changes` separately.
+- `draft.validate` adds `coverage`, `affected_playable_roots`,
+  `evidence_identity`, and evidence fields `scenario_identity`,
+  `executable_identity`, `changeset_fingerprint`.
+- `resource.create` (`{id,type,path,fields?}`), `resource.duplicate`
+  (`{source,id,path}`), `resource.variant.create` (`{id,base,path,fields?}`)
+  and `scene.variant.create` (`{id,base,path,overrides?}`) require a multi
+  draft, validate safe content-root destinations/IDs/types/bases/cycles and
+  create no authored file before commit. Duplicates copy current effective
+  values independently preserving typed references; variants store only base
+  link, explicit differences and required metadata.
+- `scene.override.apply` (`{scene,path?,node,component,field,target_document,
+  value?}`) promotes the selected explicit source override into an existing
+  upstream layer owned by `target_document` and removes exactly that source
+  override. Preview responses keep legacy fields and add
+  `destination_assignment`, `source_override_to_remove` and
+  `compound_preview`; stale preview values are rejected (`BOBA_STALE_VALUE`).
+- `draft.commit` on a multi draft validates a fresh candidate, rechecks
+  revision/draft version/file sets/scenario identity/destinations under the
+  publication lock, and publishes all documents as one revision/undo unit via
+  `boba.transaction.v1` journal with a replayable receipt. `history.undo` /
+  `history.redo` reverse/reapply the whole logical transaction as a new
+  monotonic revision; a normal commit clears the redo branch.
+- Boba requests acquire shared project locks for reads and exclusive for
+  writes; pending recovery upgrades to exclusive before serving data. Journal,
+  recovery-guarantee and external-reader details are in `docs/transactions.md`.
+- Report freshness (`report.get`/`report.list`) resolves the current scenario
+  by stable ID without executing gameplay and returns `stale_reasons` /
+  `staleness.reasons` such as `scenario_seed_changed`,
+  `scenario_actions_changed`, `scenario_assertions_changed`,
+  `scenario_target_changed`, `scenario_missing`, `scenario_invalid`,
+  `resource_changed`, `scene_changed`, `draft_missing`,
+  `draft_version_changed`, `schema_fingerprint_changed`,
+  `runner_fingerprint_changed`, `target_changed`.
 
 ## Typed resources (M4.2)
 
@@ -343,7 +412,7 @@ fingerprint; old snapshots after resource content changes reject with
 | Compiler/metadata | `BOBA_METADATA_SOURCE`, `BOBA_COMPILER_INSPECT_UNAVAILABLE`, `BOBA_COMPILER_PARSE_FAILED`, `BOBA_COMPILER_SCHEMA`, `BOBA_COMPILER_SCHEMA_UNSUPPORTED`, `BOBA_STALE_DESCRIPTOR`, `BOBA_STABLE_ID_CHANGED`, `BOBA_ATTRIBUTE_MISSING`, `BOBA_ATTRIBUTE_ARGUMENT` |
 | Schema/value | `BOBA_UNKNOWN_TYPE`, `BOBA_UNKNOWN_FIELD`, `BOBA_MISSING_FIELD`, `BOBA_TYPE`, `BOBA_RANGE`, `BOBA_ENUM_VALUE`, `BOBA_READ_ONLY_FIELD`, `BOBA_DUPLICATE_COMPONENT`, `BOBA_MISSING_REQUIREMENT`, `BOBA_COMPONENT_CONFLICT` |
 | Composition/resources | `BOBA_MISSING_REFERENCE`, `BOBA_INHERITANCE_CYCLE`, `BOBA_INSTANCE_CYCLE`, `BOBA_OVERRIDE_CONFLICT`, `BOBA_INVALID_PARENT`, `BOBA_EXPANSION_LIMIT`, `BOBA_RESERVED_ID`, `BOBA_OUTSIDE_REFERENCE`, `BOBA_RESOURCE_TYPE`, `BOBA_RESOURCE_MISSING_REFERENCE`, `BOBA_RESOURCE_BASE_TYPE`, `BOBA_RESOURCE_WRONG_TYPE`, `BOBA_RESOURCE_CYCLE`, `BOBA_STALE_RESOURCE_SNAPSHOT`, `BOBA_ANALYSIS_INCOMPLETE`, `BOBA_IMPACT_INCOMPLETE`, `BOBA_MISSING_RECIPE_BINDING`, `BOBA_AMBIGUOUS_RECIPE_SOURCE` |
-| Draft/transactions | `BOBA_UNKNOWN_TRANSACTION`, `BOBA_STALE_REVISION`, `BOBA_STALE_DRAFT`, `BOBA_STALE_SCHEMA`, `BOBA_STALE_DEPENDENCY`, `BOBA_NOT_OWNER`, `BOBA_CONFLICT`, `BOBA_OVERRIDE_NOT_FOUND`, `BOBA_EMPTY_TRANSACTION`, `BOBA_MULTI_DOCUMENT_UNSUPPORTED`, `BOBA_MULTI_CHANGE_UNSUPPORTED`, `BOBA_STALE_VALUE`, `BOBA_IDEMPOTENCY_CONFLICT`, `BOBA_NOTHING_TO_UNDO`, `BOBA_HISTORY_CORRUPT`, `BOBA_RECOVERY_CONFLICT` |
+| Draft/transactions | `BOBA_UNKNOWN_TRANSACTION`, `BOBA_STALE_REVISION`, `BOBA_STALE_DRAFT`, `BOBA_STALE_SCHEMA`, `BOBA_STALE_DEPENDENCY`, `BOBA_NOT_OWNER`, `BOBA_CONFLICT`, `BOBA_OVERRIDE_NOT_FOUND`, `BOBA_EMPTY_TRANSACTION`, `BOBA_MULTI_DOCUMENT_UNSUPPORTED`, `BOBA_MULTI_CHANGE_UNSUPPORTED`, `BOBA_STALE_VALUE`, `BOBA_IDEMPOTENCY_CONFLICT`, `BOBA_NOTHING_TO_UNDO`, `BOBA_NOTHING_TO_REDO`, `BOBA_HISTORY_CORRUPT`, `BOBA_RECOVERY_CONFLICT`, `BOBA_RECOVERY_REQUIRED`, `BOBA_DRAFT_MODE_REQUIRED`, `BOBA_CHILD_OP_FORBIDDEN` |
 | Runner/evidence | `BOBA_RUNNER_MISSING`, `BOBA_RUNNER_MISMATCH`, `BOBA_RUNNER_FAILED`, `BOBA_SCENARIO_ASSERTION`, `BOBA_SNAPSHOT_REPLAY`, `BOBA_INVARIANT` |
 
 A range rejection includes `target`, `actual`, `minimum`, and `maximum`, e.g.
@@ -394,9 +463,10 @@ and scenarios.
 
 `scenario.run` returns a report and saves it under `.boba/reports/`. Read it
 again with `report.get` (`{"args":{"report":"report-1"}}`) or list with
-`report.list`; reports carry a `stale` flag when their draft version,
-document hash, schema fingerprint, runner fingerprint, or scenario hash no
-longer matches.
+`report.list`; reports carry a `stale` flag and machine-readable `stale_reasons` when their
+draft version, document hash, schema fingerprint, runner fingerprint, scenario
+content identity/target/seed/actions/assertions, or resource content no longer
+matches (checked without executing gameplay).
 
 Each turn has `action_index`, `turn` (accepted turns completed), `accepted`,
 `code`, `message`, `outcome`, and a logical `state` snapshot. The report
