@@ -1,6 +1,7 @@
 # Boba Engine M3.6 correctness closeout handoff
 
 - **Baseline revision:** `0324e437305c784e20d8781b3d3ed5cf0df68a5d` (`feat: complete Boba Engine M3.5 foundation hardening`), working tree clean except pre-existing untracked `boba-engine.md`.
+- **Implementation commit:** `2370d515cd5ccf0332e096390f914402efb827f3` (`fix: complete Boba Engine M3.6 correctness closeout`), pushed to `origin/main`.
 - **Scope:** focused correctness/reproducibility fixes for the seven M3.6 findings; no M4 features, no new example games, no expansion of the temporary legacy AST parser beyond the metadata/config handling required by the findings.
 - **Date:** 2026-12-20.
 
@@ -126,6 +127,6 @@ MTC_BIN=/home/teefan/Projects/MilkTea/MTLang/vendor/bootstrap/linux-x86_64/mtc .
   - Stress RSS: `iters=80 warmup=20 rss_warmup_kb=6656 rss_final_kb=6656 checksum=7840` (plateau, 0 KB growth after warm-up).
   - Valgrind Memcheck: `in use at exit: 0 bytes in 0 blocks`; `total heap usage: 5,549 allocs, 5,549 frees, 1,128,583 bytes allocated`; `All heap blocks were freed -- no leaks are possible`; `ERROR SUMMARY: 0 errors from 0 contexts`.
   - Sanitizers: all 52 in-language tests passed under ASan/UBSan/LSan with no leak reports.
-- **CI status:** baseline GitHub Actions run `50578911935` (head `0324e437...`) is `completed` / `failure`; the failure was the `check-toolchain.sh` `std/ not found` error. Fix was verified locally against the same pinned vendored bootstrap compiler (`vendor/bootstrap/linux-x86_64/mtc`) with full `verify.sh` exit 0. The remote workflow was not re-triggered because the M3.6 changes are left uncommitted/unpushed in this working tree; commit/push is required to obtain a new remote CI run.
+- **CI status:** baseline GitHub Actions run `50578911935` (head `0324e437...`) is `completed` / `failure`; the failure was the `check-toolchain.sh` `std/ not found` error. The M3.6 implementation commit `2370d515cd5ccf0332e096390f914402efb827f3` was committed and pushed to `origin/main`; GitHub Actions run `50583920943` on that commit **succeeded** (`Verify M0-M3.5`, 2m6s). The fix was also reproduced locally against the same pinned vendored bootstrap compiler (`vendor/bootstrap/linux-x86_64/mtc`) with full `verify.sh` exit 0.
 - **M4:** not started. Live compiler inspection (`mtc.inspect.v1`) remains **blocked** because pinned `mtc 0.39.1` has no `inspect` command/machine-readable declaration surface; `legacy-mtc-parse` and `legacy-descriptor` remain explicitly marked blocked/legacy fixture modes.
 - **Remaining cross-cutting limitations:** see per-finding notes above; no new benchmarks were run for this focused closeout (existing memory/stress probe and sanitizer gates were run), and generated fixture output now carries zero source spans/no doc comments in legacy parse mode by design for history independence.
