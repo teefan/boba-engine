@@ -305,14 +305,6 @@ public function invoke_runner(
                 Option.none:
                     response.release()
                     return doc_util.fail[json.JsonValue]("BOBA_RUNNER_FAILED", "runner response lacks protocol")
-            let ok_opt = unsafe: read(ptr_of(response)).get_bool("ok")
-            let ok = match ok_opt:
-                Option.some as b: b.value
-                Option.none: false
-            if not ok:
-                var runtime_err = runner_error_from_response(ptr_of(response))
-                response.release()
-                return Result[json.JsonValue, errors.RuntimeError].failure(error = runtime_err)
             match unsafe: read(ptr_of(response)).get_string("build_identity"):
                 Option.some as identity:
                     if not identity.value.equal(project.runner_fingerprint.as_str()):
@@ -335,6 +327,14 @@ public function invoke_runner(
                 Option.none:
                     response.release()
                     return doc_util.fail[json.JsonValue]("BOBA_RUNNER_MISMATCH", "runner response lacks schema fingerprint")
+            let ok_opt = unsafe: read(ptr_of(response)).get_bool("ok")
+            let ok = match ok_opt:
+                Option.some as b: b.value
+                Option.none: false
+            if not ok:
+                var runtime_err = runner_error_from_response(ptr_of(response))
+                response.release()
+                return Result[json.JsonValue, errors.RuntimeError].failure(error = runtime_err)
             return Result[json.JsonValue, errors.RuntimeError].success(value = response)
 
 

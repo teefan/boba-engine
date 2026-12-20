@@ -68,6 +68,9 @@ python3 tools/m36_runner_identity_test.py
 python3 tools/m36_legal_actions_test.py
 python3 tools/m36_stale_generated_test.py
 
+echo "== M4.1 regression tests =="
+python3 tools/m41_runner_failure_identity_test.py
+
 echo "== demonstration and transcript =="
 python3 tools/demo.py --check docs/transcripts/demo.txt
 
