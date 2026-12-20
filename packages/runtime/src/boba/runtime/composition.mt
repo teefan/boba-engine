@@ -119,11 +119,17 @@ public struct ResolvedNodeMeta:
     source_document: string.String
 
 
+public struct DocumentOrigin:
+    document_id: string.String
+    path: vec.Vec[string.String]
+
+
 public struct ResolvedScene:
     source_scene_id: string.String
     scene: scene_mod.SceneSpec
     nodes_meta: vec.Vec[ResolvedNodeMeta]
     provenance: vec.Vec[FieldProvenance]
+    document_origins: vec.Vec[DocumentOrigin]
 
 
 extending AuthoredField:
@@ -323,6 +329,12 @@ extending ResolvedNodeMeta:
         this.source_document.release()
 
 
+extending DocumentOrigin:
+    public editable function release() -> void:
+        this.document_id.release()
+        release_string_vec_inline(ref_of(this.path))
+
+
 extending ResolvedScene:
     public editable function release() -> void:
         this.source_scene_id.release()
@@ -341,6 +353,13 @@ extending ResolvedScene:
             unsafe: read(item).release()
             index += 1
         this.provenance.release()
+        index = 0
+        while index < this.document_origins.len():
+            let item = this.document_origins.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.document_origins.release()
 
 
 function comp_fail[T](code: str, message: str) -> Result[T, errors.RuntimeError]:
@@ -1466,6 +1485,7 @@ struct WorkScope:
 
 struct WorkArena:
     scopes: vec.Vec[WorkScope]
+    origins: vec.Vec[DocumentOrigin]
 
 
 extending ResolveStack:
@@ -1624,7 +1644,10 @@ extending WorkScope:
 
 extending WorkArena:
     public static function create() -> WorkArena:
-        return WorkArena(scopes = vec.Vec[WorkScope].create())
+        return WorkArena(
+            scopes = vec.Vec[WorkScope].create(),
+            origins = vec.Vec[DocumentOrigin].create(),
+        )
 
     public editable function release() -> void:
         var index: ptr_uint = 0
@@ -1634,6 +1657,13 @@ extending WorkArena:
             unsafe: read(item).release()
             index += 1
         this.scopes.release()
+        index = 0
+        while index < this.origins.len():
+            let item = this.origins.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.origins.release()
 
 
 function clone_layer(layer: ProvenanceLayer) -> ProvenanceLayer:
@@ -2411,6 +2441,10 @@ function resolve_document_scope(
         return comp_fail_owned[ptr_uint]("BOBA_MISSING_REFERENCE", message)
     stack.push(doc_id, edge_label)
     defer: stack.pop_last()
+    arena.origins.push(DocumentOrigin(
+        document_id = string.String.from_str(doc_id),
+        path = clone_string_vec(scope_path),
+    ))
     let document = unsafe: read(doc_ptr)
     var scope_index: ptr_uint = 0
     if document.has_base:
@@ -2612,11 +2646,22 @@ function build_resolved_scene(
                 scene = resolved_flat,
                 nodes_meta = vec.Vec[ResolvedNodeMeta].create(),
                 provenance = vec.Vec[FieldProvenance].create(),
+                document_origins = vec.Vec[DocumentOrigin].create(),
             )
             resolved.nodes_meta.release()
             resolved.nodes_meta = meta
             resolved.provenance.release()
             resolved.provenance = provenance
+            var oi: ptr_uint = 0
+            while oi < arena.origins.len():
+                let op = arena.origins.get(oi) else:
+                    break
+                let origin = unsafe: read(op)
+                resolved.document_origins.push(DocumentOrigin(
+                    document_id = string.String.from_str(origin.document_id.as_str()),
+                    path = clone_string_vec(origin.path),
+                ))
+                oi += 1
             prov_completed = true
             return Result[ResolvedScene, errors.RuntimeError].success(value = resolved)
 

@@ -22,6 +22,9 @@ import boba.runtime.value as value_mod
 public struct ImpactResult:
     changed: json.JsonValue
     masked: json.JsonValue
+    unchanged: json.JsonValue
+    failures: json.JsonValue
+    assignment: json.JsonValue
     unchanged_count: long
 
 
@@ -29,12 +32,18 @@ extending ImpactResult:
     public editable function release() -> void:
         this.changed.release()
         this.masked.release()
+        this.unchanged.release()
+        this.failures.release()
+        this.assignment.release()
 
 
 function impact_result_create() -> ImpactResult:
     return ImpactResult(
         changed = json.make_array(),
         masked = json.make_array(),
+        unchanged = json.make_array(),
+        failures = json.make_array(),
+        assignment = json.make_null(),
         unchanged_count = 0,
     )
 
@@ -66,6 +75,89 @@ function diag_failure_outcome(
         meta.request_id.as_str(), revision, has_draft, draft_version,
         protocol.diagnostics_one(diag), 1,
     )
+
+
+function impact_incomplete_outcome(
+    meta: ref[protocol.RequestMeta],
+    revision: str,
+    has_draft: bool,
+    draft_version: long,
+    impact: ImpactResult,
+) -> protocol.ResponseOutcome:
+    var diagnostics = json.make_array()
+    var index: ptr_uint = 0
+    while index < impact.failures.array_len():
+        let fp = impact.failures.array_get(index) else:
+            break
+        let failure = unsafe: read(fp)
+        var root = string.String.create()
+        var code = string.String.create()
+        var cause_message = string.String.create()
+        match failure.get_string("root"):
+            Option.some as value:
+                root.append(value.value)
+            Option.none:
+                pass
+        match failure.get_string("code"):
+            Option.some as value:
+                code.append(value.value)
+            Option.none:
+                pass
+        match failure.get_string("message"):
+            Option.some as value:
+                cause_message.append(value.value)
+            Option.none:
+                pass
+        var message = string.String.create()
+        message.append("impact analysis incomplete: root '")
+        message.append(root.as_str())
+        message.append("' failed to resolve: ")
+        message.append(code.as_str())
+        message.append(": ")
+        message.append(cause_message.as_str())
+        var diag = protocol.diag_basic("BOBA_IMPACT_INCOMPLETE", message.as_str())
+        diag.set_string("root", root.as_str())
+        var cause = json.make_object()
+        cause.set_string("code", code.as_str())
+        cause.set_string("message", cause_message.as_str())
+        diag.set("cause", cause)
+        diag.set("failures", impact.failures.clone())
+        diagnostics.push(diag)
+        message.release()
+        root.release()
+        code.release()
+        cause_message.release()
+        index += 1
+    return protocol.failure_response(
+        meta.request_id.as_str(), revision, has_draft, draft_version,
+        diagnostics, 1,
+    )
+
+
+function append_impact_failure(
+    impact: ref[ImpactResult],
+    root: str,
+    phase: str,
+    code: str,
+    message: str,
+) -> void:
+    var obj = json.make_object()
+    obj.set_string("root", root)
+    obj.set_string("phase", phase)
+    obj.set_string("code", code)
+    obj.set_string("message", message)
+    impact.failures.push(obj)
+
+
+function clone_path_local(path: vec.Vec[string.String]) -> vec.Vec[string.String]:
+    var result = vec.Vec[string.String].create()
+    var index: ptr_uint = 0
+    while index < path.len():
+        let pp = path.get(index) else:
+            break
+        result.push(string.String.from_str(unsafe: read(pp).as_str()))
+        index += 1
+    return result
 
 
 function draft_precheck(
@@ -142,7 +234,7 @@ function load_read_catalog(
         let dp = drafts.drafts.get(draft_index) else:
             return doc_util.fail[composition.SceneCatalog]("BOBA_INTERNAL", "draft missing")
         return target_mod.build_draft_catalog(ref_of(project), unsafe: read(dp))
-    return target_mod.build_committed_catalog(ref_of(project))
+    return target_mod.build_committed_catalog_authored(ref_of(project))
 
 
 function release_catalog_quietly(catalog: ref[composition.SceneCatalog]) -> void:
@@ -225,6 +317,37 @@ function append_impact_entry(
             obj.set_null("masked_by")
     else:
         obj.set_bool("masked", false)
+    arr.push(obj)
+
+
+function append_unchanged_assignment_entry(
+    arr: ref[json.JsonValue],
+    root_scene: str,
+    record: composition.FieldProvenance,
+    old_effective: value_mod.FieldValue,
+    new_effective: value_mod.FieldValue,
+    source_before: value_mod.FieldValue,
+    source_after: value_mod.FieldValue,
+    masked: bool,
+    reason: str,
+    assignment_added: bool,
+) -> void:
+    var obj = json.make_object()
+    obj.set_string("scene", root_scene)
+    obj.set("path", scene_edits.path_to_json(record.path))
+    obj.set_string("node", record.node.as_str())
+    obj.set_string("component", record.component.as_str())
+    obj.set_string("type", record.type_id.as_str())
+    obj.set_string("field", record.field.as_str())
+    obj.set("before", composition.field_value_to_json(old_effective))
+    obj.set("after", composition.field_value_to_json(new_effective))
+    obj.set("source_before", composition.field_value_to_json(source_before))
+    obj.set("source_after", composition.field_value_to_json(source_after))
+    obj.set_bool("masked", masked)
+    obj.set_bool("changed", false)
+    obj.set_bool("explicit_assignment", true)
+    obj.set_bool("assignment_added", assignment_added)
+    obj.set_string("reason", reason)
     arr.push(obj)
 
 
@@ -342,79 +465,8 @@ function playable_scene_ids(
     return result
 
 
-function compute_value_impact(
-    project: ref[project_mod.Project],
-    catalog: ptr[composition.SceneCatalog],
-    source_scene: str,
-    source_path: vec.Vec[string.String],
-    filter_node: str,
-    filter_component: str,
-    filter_field: str,
-    proposed: value_mod.FieldValue,
-) -> ImpactResult:
-    var impact = impact_result_create()
-    var roots = playable_scene_ids(ref_of(project), catalog)
-    defer: release_string_list(ref_of(roots))
-    var rindex: ptr_uint = 0
-    while rindex < roots.len():
-        let rp = roots.get(rindex) else:
-            break
-        let root_id = unsafe: read(rp).as_str()
-        let resolved_opt = composition.resolve_scene_catalog(
-            catalog, root_id, ptr_of(project.schema),
-        )
-        var resolved: composition.ResolvedScene
-        var ok = false
-        match resolved_opt:
-            Result.success as payload:
-                resolved = payload.value
-                ok = true
-            Result.failure as failure:
-                failure.error.release()
-        if ok:
-            var pindex: ptr_uint = 0
-            while pindex < resolved.provenance.len():
-                let pp = resolved.provenance.get(pindex) else:
-                    break
-                let record = unsafe: read(pp)
-                let layer_index = matching_layer_index_in_record(
-                    record, source_scene, source_path, filter_node, filter_component, filter_field,
-                )
-                if layer_index >= 0:
-                    let lp = record.layers.get(ptr_uint<-layer_index) else:
-                        pindex += 1
-                        continue
-                    let matched = unsafe: read(lp)
-                    if not matched.value.equals(proposed):
-                        let winner_index = last_non_masked_layer_index(record)
-                        var winner_ptr: ptr[composition.ProvenanceLayer]? = null
-                        if winner_index >= 0:
-                            winner_ptr = record.layers.get(ptr_uint<-winner_index)
-                        if matched.masked:
-                            append_impact_entry(
-                                ref_of(impact.masked), root_id, record,
-                                record.effective_value, record.effective_value,
-                                matched.value, proposed, winner_ptr, true,
-                            )
-                        else:
-                            if not record.effective_value.equals(proposed):
-                                append_impact_entry(
-                                    ref_of(impact.changed), root_id, record,
-                                    record.effective_value, proposed,
-                                    matched.value, proposed, null, false,
-                                )
-                            else:
-                                impact.unchanged_count += 1
-                    else:
-                        impact.unchanged_count += 1
-                pindex += 1
-            resolved.release()
-        rindex += 1
-    return impact
-
-
-function find_matching_layer_in_old(
-    old_record: composition.FieldProvenance,
+function find_layer_exact(
+    record: composition.FieldProvenance,
     owner_document: str,
     path: vec.Vec[string.String],
     node: str,
@@ -422,8 +474,8 @@ function find_matching_layer_in_old(
     field: str,
 ) -> long:
     var index: ptr_uint = 0
-    while index < old_record.layers.len():
-        let lp = old_record.layers.get(index) else:
+    while index < record.layers.len():
+        let lp = record.layers.get(index) else:
             break
         let layer = unsafe: read(lp)
         if layer.owner_document.as_str().equal(owner_document) and
@@ -457,6 +509,346 @@ function find_provenance_matching(
     return Option[ptr[composition.FieldProvenance]].none()
 
 
+function update_scene_document_with_assignment(
+    document: ref[composition.AuthoredScene],
+    source_path: vec.Vec[string.String],
+    node: str,
+    component: str,
+    field: str,
+    proposed: value_mod.FieldValue,
+) -> Result[bool, errors.RuntimeError]:
+    if document.format.as_str().equal(composition.SCENE_FORMAT_V2):
+        let existing = scene_edits.find_override_index_in_document(
+            ref_of(document), source_path, node, component, field,
+        )
+        match existing:
+            Option.some as ov_index:
+                let ovp = document.overrides.get(ov_index.value) else:
+                    return doc_util.fail[bool]("BOBA_INTERNAL", "candidate override missing")
+                var proposed_json = composition.field_value_to_json(proposed)
+                unsafe:
+                    read(ovp).value_json.release()
+                    read(ovp).value_json = proposed_json
+            Option.none:
+                document.overrides.push(composition.AuthoredOverride(
+                    path = clone_path_local(source_path),
+                    node = string.String.from_str(node),
+                    component = string.String.from_str(component),
+                    field = string.String.from_str(field),
+                    value_json = composition.field_value_to_json(proposed),
+                ))
+        return Result[bool, errors.RuntimeError].success(value = true)
+    if source_path.len() > 0:
+        return doc_util.fail[bool]("BOBA_MISSING_TARGET", "v1 scene has no instance path for candidate assignment")
+    let node_index = scene_edits.find_authored_node_index(ref_of(document), node) else:
+        return doc_util.fail[bool]("BOBA_MISSING_TARGET", "candidate target node not found")
+    let np = document.nodes.get(node_index) else:
+        return doc_util.fail[bool]("BOBA_INTERNAL", "candidate node missing")
+    let comp_index = scene_edits.find_authored_component_index(unsafe: read(np), component) else:
+        return doc_util.fail[bool]("BOBA_MISSING_TARGET", "candidate target component not found")
+    let cp = unsafe: read(np).components.get(comp_index) else:
+        return doc_util.fail[bool]("BOBA_INTERNAL", "candidate component missing")
+    let field_index = scene_edits.find_authored_field_index(unsafe: read(cp), field)
+    match field_index:
+        Option.some as fi:
+            let fp = unsafe: read(cp).fields.get(fi.value) else:
+                return doc_util.fail[bool]("BOBA_INTERNAL", "candidate field missing")
+            unsafe:
+                read(fp).value.release()
+                read(fp).value = proposed.clone()
+        Option.none:
+            unsafe: read(cp).fields.push(composition.AuthoredField(
+                id = string.String.from_str(field),
+                value = proposed.clone(),
+            ))
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function build_candidate_catalog(
+    catalog: ptr[composition.SceneCatalog],
+    registry: ptr[schema_mod.SchemaRegistry],
+    source_document: str,
+    source_path: vec.Vec[string.String],
+    node: str,
+    component: str,
+    field: str,
+    proposed: value_mod.FieldValue,
+) -> Result[composition.SceneCatalog, errors.RuntimeError]:
+    var result = composition.SceneCatalog.create()
+    var completed = false
+    defer:
+        if not completed:
+            result.release()
+    let catalog_ref = unsafe: read(catalog)
+    var found_source = false
+    var index: ptr_uint = 0
+    while index < catalog_ref.entries.len():
+        let ep = catalog_ref.entries.get(index) else:
+            break
+        let entry = unsafe: read(ep)
+        var cloned = composition.clone_scene_document_authored(entry.document, registry) else as failure:
+            return Result[composition.SceneCatalog, errors.RuntimeError].failure(error = failure)
+        var cloned_released = false
+        if entry.id.as_str().equal(source_document):
+            found_source = true
+            let updated = update_scene_document_with_assignment(
+                ref_of(cloned), source_path, node, component, field, proposed,
+            )
+            match updated:
+                Result.success:
+                    pass
+                Result.failure as failure:
+                    cloned.release()
+                    return Result[composition.SceneCatalog, errors.RuntimeError].failure(error = failure.error)
+        let added = composition.scene_catalog_add(ref_of(result), cloned, registry)
+        match added:
+            Result.success:
+                cloned.release()
+                cloned_released = true
+            Result.failure as failure:
+                cloned.release()
+                return Result[composition.SceneCatalog, errors.RuntimeError].failure(error = failure.error)
+        let _ = cloned_released
+        index += 1
+    if not found_source:
+        return doc_util.fail[composition.SceneCatalog]("BOBA_MISSING_TARGET", "candidate source document is not in the selected catalog")
+    completed = true
+    return Result[composition.SceneCatalog, errors.RuntimeError].success(value = result)
+
+
+function document_replacing_assignment_exists(
+    catalog: ptr[composition.SceneCatalog],
+    source_document: str,
+    source_path: vec.Vec[string.String],
+    node: str,
+    component: str,
+    field: str,
+) -> bool:
+    let doc_ptr = unsafe: read(catalog).find_scene(source_document)
+    if doc_ptr == null:
+        return false
+    let document = unsafe: read(doc_ptr)
+    if document.format.as_str().equal(composition.SCENE_FORMAT_V2):
+        let existing = scene_edits.find_override_index_in_document(
+            ref_of(document), source_path, node, component, field,
+        )
+        match existing:
+            Option.some:
+                return true
+            Option.none:
+                return false
+    if source_path.len() > 0:
+        return false
+    let node_index = scene_edits.find_authored_node_index(ref_of(document), node) else:
+        return false
+    let np = document.nodes.get(node_index) else:
+        return false
+    let comp_index = scene_edits.find_authored_component_index(unsafe: read(np), component) else:
+        return false
+    let cp = unsafe: read(np).components.get(comp_index) else:
+        return false
+    let field_index = scene_edits.find_authored_field_index(unsafe: read(cp), field)
+    match field_index:
+        Option.some:
+            return true
+        Option.none:
+            return false
+
+
+function append_assignment_description(
+    impact: ref[ImpactResult],
+    source_document: str,
+    source_path: vec.Vec[string.String],
+    node: str,
+    component: str,
+    field: str,
+    proposed: value_mod.FieldValue,
+    replaced_existing: bool,
+) -> void:
+    var obj = json.make_object()
+    obj.set_string("document", source_document)
+    obj.set("path", scene_edits.path_to_json(source_path))
+    obj.set_string("node", node)
+    obj.set_string("component", component)
+    obj.set_string("field", field)
+    obj.set("value", composition.field_value_to_json(proposed))
+    obj.set_bool("explicit_assignment", true)
+    obj.set_bool("replaced_existing", replaced_existing)
+    impact.assignment.release()
+    impact.assignment = obj
+
+
+function compute_value_impact(
+    project: ref[project_mod.Project],
+    catalog: ptr[composition.SceneCatalog],
+    source_scene: str,
+    source_path: vec.Vec[string.String],
+    filter_node: str,
+    filter_component: str,
+    filter_field: str,
+    proposed: value_mod.FieldValue,
+) -> Result[ImpactResult, errors.RuntimeError]:
+    var impact = impact_result_create()
+    var impact_ready = false
+    defer:
+        if not impact_ready:
+            impact.release()
+    let replaced = document_replacing_assignment_exists(
+        catalog, source_scene, source_path, filter_node, filter_component, filter_field,
+    )
+    append_assignment_description(
+        ref_of(impact), source_scene, source_path, filter_node, filter_component, filter_field, proposed, replaced,
+    )
+    var candidate = build_candidate_catalog(
+        catalog, ptr_of(project.schema), source_scene, source_path,
+        filter_node, filter_component, filter_field, proposed,
+    ) else as failure:
+        impact.release()
+        return Result[ImpactResult, errors.RuntimeError].failure(error = failure)
+    defer: candidate.release()
+    var roots = playable_scene_ids(ref_of(project), catalog)
+    defer: release_string_list(ref_of(roots))
+    var rindex: ptr_uint = 0
+    while rindex < roots.len():
+        let rp = roots.get(rindex) else:
+            break
+        let root_id = unsafe: read(rp).as_str()
+        let old_opt = composition.resolve_scene_catalog(
+            catalog, root_id, ptr_of(project.schema),
+        )
+        var old_resolved: composition.ResolvedScene
+        var old_ok = false
+        match old_opt:
+            Result.success as payload:
+                old_resolved = payload.value
+                old_ok = true
+            Result.failure as failure:
+                var err_code = string.String.from_str(failure.error.code.as_str())
+                var err_message = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                append_impact_failure(ref_of(impact), root_id, "before", err_code.as_str(), err_message.as_str())
+                err_code.release()
+                err_message.release()
+        if not old_ok:
+            rindex += 1
+            continue
+        var old_released = false
+        defer:
+            if not old_released:
+                old_resolved.release()
+        let new_opt = composition.resolve_scene_catalog(
+            ptr_of(candidate), root_id, ptr_of(project.schema),
+        )
+        var new_resolved: composition.ResolvedScene
+        var new_ok = false
+        match new_opt:
+            Result.success as payload:
+                new_resolved = payload.value
+                new_ok = true
+            Result.failure as failure:
+                var err_code = string.String.from_str(failure.error.code.as_str())
+                var err_message = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                append_impact_failure(ref_of(impact), root_id, "after", err_code.as_str(), err_message.as_str())
+                err_code.release()
+                err_message.release()
+        if new_ok:
+            var new_released = false
+            defer:
+                if not new_released:
+                    new_resolved.release()
+            var pindex: ptr_uint = 0
+            while pindex < new_resolved.provenance.len():
+                let npp = new_resolved.provenance.get(pindex) else:
+                    break
+                let new_record = unsafe: read(npp)
+                let new_layer_index = find_layer_exact(
+                    new_record, source_scene, source_path,
+                    filter_node, filter_component, filter_field,
+                )
+                if new_layer_index >= 0:
+                    let nlp = new_record.layers.get(ptr_uint<-new_layer_index) else:
+                        pindex += 1
+                        continue
+                    let new_layer = unsafe: read(nlp)
+                    let old_rec_opt = find_provenance_matching(
+                        old_resolved, new_record.path, new_record.node.as_str(),
+                        new_record.component.as_str(), new_record.field.as_str(),
+                    )
+                    let old_rec_ptr = old_rec_opt else:
+                        pindex += 1
+                        continue
+                    let old_record = unsafe: read(old_rec_ptr)
+                    let old_layer_index = find_layer_exact(
+                        old_record, source_scene, source_path,
+                        filter_node, filter_component, filter_field,
+                    )
+                    var source_before = old_record.effective_value.clone()
+                    var old_layer_value = old_record.effective_value.clone()
+                    var old_layer_present = old_layer_index >= 0
+                    if old_layer_present:
+                        let olp = old_record.layers.get(ptr_uint<-old_layer_index) else:
+                            source_before.release()
+                            old_layer_value.release()
+                            pindex += 1
+                            continue
+                        source_before.release()
+                        old_layer_value.release()
+                        source_before = unsafe: read(olp).value.clone()
+                        old_layer_value = source_before.clone()
+                    var source_changed = not old_layer_present or not old_layer_value.equals(new_layer.value)
+                    let winner_index = last_non_masked_layer_index(new_record)
+                    var winner_ptr: ptr[composition.ProvenanceLayer]? = null
+                    if winner_index >= 0:
+                        winner_ptr = new_record.layers.get(ptr_uint<-winner_index)
+                    if new_layer.masked:
+                        if source_changed:
+                            append_impact_entry(
+                                ref_of(impact.masked), root_id, new_record,
+                                old_record.effective_value, new_record.effective_value,
+                                source_before, new_layer.value, winner_ptr, true,
+                            )
+                        else:
+                            append_unchanged_assignment_entry(
+                                ref_of(impact.unchanged), root_id, new_record,
+                                old_record.effective_value, new_record.effective_value,
+                                source_before, new_layer.value, true,
+                                "assignment_unchanged", false,
+                            )
+                            impact.unchanged_count += 1
+                    else:
+                        if not old_record.effective_value.equals(new_record.effective_value):
+                            append_impact_entry(
+                                ref_of(impact.changed), root_id, new_record,
+                                old_record.effective_value, new_record.effective_value,
+                                source_before, new_layer.value, null, false,
+                            )
+                        else:
+                            var reason = "assignment_unchanged"
+                            if not old_layer_present:
+                                reason = "explicit_assignment_added"
+                            else:
+                                if source_changed:
+                                    reason = "assignment_replaced_effective_unchanged"
+                            append_unchanged_assignment_entry(
+                                ref_of(impact.unchanged), root_id, new_record,
+                                old_record.effective_value, new_record.effective_value,
+                                source_before, new_layer.value, false,
+                                reason, not old_layer_present,
+                            )
+                            impact.unchanged_count += 1
+                    source_before.release()
+                    old_layer_value.release()
+                pindex += 1
+            new_released = true
+            new_resolved.release()
+        old_released = true
+        old_resolved.release()
+        rindex += 1
+    impact_ready = true
+    return Result[ImpactResult, errors.RuntimeError].success(value = impact)
+
+
 function compute_draft_impact(
     project: ref[project_mod.Project],
     draft: state_mod.Draft,
@@ -465,15 +857,19 @@ function compute_draft_impact(
     filter_node: str,
     filter_component: str,
     filter_field: str,
-) -> ImpactResult:
+) -> Result[ImpactResult, errors.RuntimeError]:
     var impact = impact_result_create()
+    var impact_ready = false
+    defer:
+        if not impact_ready:
+            impact.release()
     var base_catalog = scene_edits.build_draft_side_catalog(ref_of(project), draft, true) else as failure:
-        failure.release()
-        return impact
+        impact.release()
+        return Result[ImpactResult, errors.RuntimeError].failure(error = failure)
     defer: base_catalog.release()
     var current_catalog = scene_edits.build_draft_side_catalog(ref_of(project), draft, false) else as failure:
-        failure.release()
-        return impact
+        impact.release()
+        return Result[ImpactResult, errors.RuntimeError].failure(error = failure)
     defer: current_catalog.release()
     var roots = playable_scene_ids(ref_of(project), ptr_of(current_catalog))
     defer: release_string_list(ref_of(roots))
@@ -490,79 +886,119 @@ function compute_draft_impact(
                 old_resolved = payload.value
                 old_ok = true
             Result.failure as failure:
+                var err_code = string.String.from_str(failure.error.code.as_str())
+                var err_message = string.String.from_str(failure.error.message.as_str())
                 failure.error.release()
-        if old_ok:
-            let new_opt = composition.resolve_scene_catalog(ptr_of(current_catalog), root_id, ptr_of(project.schema))
-            var new_resolved: composition.ResolvedScene
-            var new_ok = false
-            match new_opt:
-                Result.success as payload:
-                    new_resolved = payload.value
-                    new_ok = true
-                Result.failure as failure:
-                    failure.error.release()
-            if new_ok:
-                var pindex: ptr_uint = 0
-                while pindex < new_resolved.provenance.len():
-                    let npp = new_resolved.provenance.get(pindex) else:
-                        break
-                    let new_record = unsafe: read(npp)
-                    if (filter_node.len == 0 or new_record.node.as_str().equal(filter_node)) and
-                        (filter_component.len == 0 or new_record.component.as_str().equal(filter_component)) and
-                        (filter_field.len == 0 or new_record.field.as_str().equal(filter_field)):
-                        let old_opt_rec = find_provenance_matching(
-                            old_resolved, new_record.path, new_record.node.as_str(),
-                            new_record.component.as_str(), new_record.field.as_str(),
-                        )
-                        let old_rec_ptr = old_opt_rec else:
-                            pindex += 1
-                            continue
-                        let old_record = unsafe: read(old_rec_ptr)
-                        var li: ptr_uint = 0
-                        while li < new_record.layers.len():
-                            let nlp = new_record.layers.get(li) else:
-                                break
-                            let new_layer = unsafe: read(nlp)
-                            if new_layer.owner_document.as_str().equal(source_scene) and
-                                scene_edits.path_equals(new_layer.path, source_path) and
-                                (filter_node.len == 0 or new_layer.node.as_str().equal(filter_node)) and
-                                (filter_component.len == 0 or new_layer.component.as_str().equal(filter_component)) and
-                                (filter_field.len == 0 or new_layer.field.as_str().equal(filter_field)):
-                                let old_li = find_matching_layer_in_old(
-                                    old_record, new_layer.owner_document.as_str(), new_layer.path,
-                                    new_layer.node.as_str(), new_layer.component.as_str(), new_layer.field.as_str(),
-                                )
-                                if old_li >= 0:
-                                    let olp = old_record.layers.get(ptr_uint<-old_li) else:
-                                        li += 1
-                                        continue
-                                    let old_layer = unsafe: read(olp)
-                                    if not old_layer.value.equals(new_layer.value):
-                                        let winner_index = last_non_masked_layer_index(new_record)
-                                        var winner_ptr: ptr[composition.ProvenanceLayer]? = null
-                                        if winner_index >= 0:
-                                            winner_ptr = new_record.layers.get(ptr_uint<-winner_index)
-                                        if new_layer.masked:
-                                            append_impact_entry(
-                                                ref_of(impact.masked), root_id, new_record,
-                                                old_record.effective_value, new_record.effective_value,
-                                                old_layer.value, new_layer.value, winner_ptr, true,
-                                            )
-                                        else:
-                                            if not old_record.effective_value.equals(new_record.effective_value):
-                                                append_impact_entry(
-                                                    ref_of(impact.changed), root_id, new_record,
-                                                    old_record.effective_value, new_record.effective_value,
-                                                    old_layer.value, new_layer.value, null, false,
-                                                )
-                                            else:
-                                                impact.unchanged_count += 1
-                            li += 1
-                    pindex += 1
-                new_resolved.release()
-            old_resolved.release()
+                append_impact_failure(ref_of(impact), root_id, "before", err_code.as_str(), err_message.as_str())
+                err_code.release()
+                err_message.release()
+        if not old_ok:
+            rindex += 1
+            continue
+        var old_released = false
+        defer:
+            if not old_released:
+                old_resolved.release()
+        let new_opt = composition.resolve_scene_catalog(ptr_of(current_catalog), root_id, ptr_of(project.schema))
+        var new_resolved: composition.ResolvedScene
+        var new_ok = false
+        match new_opt:
+            Result.success as payload:
+                new_resolved = payload.value
+                new_ok = true
+            Result.failure as failure:
+                var err_code = string.String.from_str(failure.error.code.as_str())
+                var err_message = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                append_impact_failure(ref_of(impact), root_id, "after", err_code.as_str(), err_message.as_str())
+                err_code.release()
+                err_message.release()
+        if new_ok:
+            var new_released = false
+            defer:
+                if not new_released:
+                    new_resolved.release()
+            var pindex: ptr_uint = 0
+            while pindex < new_resolved.provenance.len():
+                let npp = new_resolved.provenance.get(pindex) else:
+                    break
+                let new_record = unsafe: read(npp)
+                if (filter_node.len == 0 or new_record.node.as_str().equal(filter_node)) and
+                    (filter_component.len == 0 or new_record.component.as_str().equal(filter_component)) and
+                    (filter_field.len == 0 or new_record.field.as_str().equal(filter_field)):
+                    let old_rec_opt = find_provenance_matching(
+                        old_resolved, new_record.path, new_record.node.as_str(),
+                        new_record.component.as_str(), new_record.field.as_str(),
+                    )
+                    let old_rec_ptr = old_rec_opt else:
+                        pindex += 1
+                        continue
+                    let old_record = unsafe: read(old_rec_ptr)
+                    var li: ptr_uint = 0
+                    while li < new_record.layers.len():
+                        let nlp = new_record.layers.get(li) else:
+                            break
+                        let new_layer = unsafe: read(nlp)
+                        if new_layer.owner_document.as_str().equal(source_scene) and
+                            scene_edits.path_equals(new_layer.path, source_path) and
+                            (filter_node.len == 0 or new_layer.node.as_str().equal(filter_node)) and
+                            (filter_component.len == 0 or new_layer.component.as_str().equal(filter_component)) and
+                            (filter_field.len == 0 or new_layer.field.as_str().equal(filter_field)):
+                            let old_layer_index = find_layer_exact(
+                                old_record, source_scene, source_path,
+                                new_layer.node.as_str(), new_layer.component.as_str(), new_layer.field.as_str(),
+                            )
+                            var source_before = old_record.effective_value.clone()
+                            var old_layer_value = old_record.effective_value.clone()
+                            var old_layer_present = old_layer_index >= 0
+                            if old_layer_present:
+                                let olp = old_record.layers.get(ptr_uint<-old_layer_index) else:
+                                    source_before.release()
+                                    old_layer_value.release()
+                                    li += 1
+                                    continue
+                                source_before.release()
+                                old_layer_value.release()
+                                source_before = unsafe: read(olp).value.clone()
+                                old_layer_value = source_before.clone()
+                            var source_changed = not old_layer_present or not old_layer_value.equals(new_layer.value)
+                            if source_changed:
+                                let winner_index = last_non_masked_layer_index(new_record)
+                                var winner_ptr: ptr[composition.ProvenanceLayer]? = null
+                                if winner_index >= 0:
+                                    winner_ptr = new_record.layers.get(ptr_uint<-winner_index)
+                                if new_layer.masked:
+                                    append_impact_entry(
+                                        ref_of(impact.masked), root_id, new_record,
+                                        old_record.effective_value, new_record.effective_value,
+                                        source_before, new_layer.value, winner_ptr, true,
+                                    )
+                                else:
+                                    if not old_record.effective_value.equals(new_record.effective_value):
+                                        append_impact_entry(
+                                            ref_of(impact.changed), root_id, new_record,
+                                            old_record.effective_value, new_record.effective_value,
+                                            source_before, new_layer.value, null, false,
+                                        )
+                                    else:
+                                        append_unchanged_assignment_entry(
+                                            ref_of(impact.unchanged), root_id, new_record,
+                                            old_record.effective_value, new_record.effective_value,
+                                            source_before, new_layer.value, false,
+                                            "assignment_replaced_effective_unchanged", false,
+                                        )
+                                        impact.unchanged_count += 1
+                            source_before.release()
+                            old_layer_value.release()
+                        li += 1
+                pindex += 1
+            new_released = true
+            new_resolved.release()
+        old_released = true
+        old_resolved.release()
         rindex += 1
-    return impact
+    impact_ready = true
+    return Result[ImpactResult, errors.RuntimeError].success(value = impact)
 
 
 public function handle_scene_override_revert(
@@ -818,25 +1254,20 @@ public function handle_scene_impact(
         let dptr = draft_ptr_opt else:
             return doc_util.fail[protocol.ResponseOutcome]("BOBA_INTERNAL", "draft missing")
         let draft_copy = unsafe: read(dptr)
-        impact.release()
-        impact = compute_draft_impact(
+        var computed_draft = compute_draft_impact(
             ref_of(project), draft_copy, scene_id.as_str(), path,
             filter_node.as_str(), filter_component.as_str(), filter_field.as_str(),
-        )
-        var cur_cat = scene_edits.build_draft_side_catalog(ref_of(project), draft_copy, false) else as failure:
-            failure.release()
-            var empty_dep = vec.Vec[string.String].create()
-            dependents_json = string_list_to_json(empty_dep)
-            empty_dep.release()
-            var result_obj = json.make_object()
-            result_obj.set_string("scene", scene_id.as_str())
-            result_obj.set("dependents", dependents_json)
-            result_obj.set("changed", impact.changed.clone())
-            result_obj.set("masked", impact.masked.clone())
-            result_obj.set_int("unchanged_count", impact.unchanged_count)
-            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
-                meta.request_id.as_str(), revision.as_str(), is_draft, draft_version, result_obj,
-            ))
+        ) else as failure:
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        impact.release()
+        impact = computed_draft
+        var cur_cat_res = scene_edits.build_draft_side_catalog(ref_of(project), draft_copy, false)
+        var cur_cat: composition.SceneCatalog
+        match cur_cat_res:
+            Result.success as payload:
+                cur_cat = payload.value
+            Result.failure as failure:
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure.error)
         defer: cur_cat.release()
         var dep_list = catalog_dependents(ptr_of(cur_cat), scene_id.as_str())
         dependents_json.release()
@@ -885,22 +1316,24 @@ public function handle_scene_impact(
                     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = diag_failure_outcome(
                         meta, revision.as_str(), draft_version, is_draft, diag,
                     ))
-            var computed = compute_value_impact(
+            var computed_res = compute_value_impact(
                 ref_of(project), ptr_of(catalog), scene_id.as_str(), path,
                 filter_node.as_str(), filter_component.as_str(), filter_field.as_str(), proposed,
             )
             proposed.release()
-            impact.release()
-            impact = computed
+            match computed_res:
+                Result.success as payload:
+                    impact.release()
+                    impact = payload.value
+                Result.failure as failure:
+                    return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure.error)
         else:
             # No proposed value: list dependents only.
-            var empty_impact = compute_value_impact(
-                ref_of(project), ptr_of(catalog), scene_id.as_str(), path,
-                filter_node.as_str(), filter_component.as_str(), filter_field.as_str(),
-                value_mod.field_bool(false),
-            )
-            impact.release()
-            impact = empty_impact
+            pass
+    if impact.failures.array_len() > 0:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = impact_incomplete_outcome(
+            ref_of(meta), revision.as_str(), is_draft, draft_version, impact,
+        ))
     var result_obj = json.make_object()
     result_obj.set_string("scene", scene_id.as_str())
     result_obj.set("path", scene_edits.path_to_json(path))
@@ -910,6 +1343,9 @@ public function handle_scene_impact(
     result_obj.set("dependents", dependents_json)
     result_obj.set("changed", impact.changed.clone())
     result_obj.set("masked", impact.masked.clone())
+    result_obj.set("unchanged", impact.unchanged.clone())
+    result_obj.set("assignment", impact.assignment.clone())
+    result_obj.set_bool("analysis_complete", true)
     result_obj.set_int("changed_count", long<-impact.changed.array_len())
     result_obj.set_int("masked_count", long<-impact.masked.array_len())
     result_obj.set_int("unchanged_count", impact.unchanged_count)
@@ -1130,11 +1566,17 @@ public function handle_scene_override_apply_preview(
                 override_to_remove.release()
                 override_to_remove = obj
             li += 1
-    var impact = compute_value_impact(
+    var computed_preview = compute_value_impact(
         ref_of(project), ptr_of(catalog), target_document.as_str(), dest_path,
         dest_node.as_str(), dest_component.as_str(), dest_field.as_str(), proposed,
-    )
+    ) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+    var impact = computed_preview
     defer: impact.release()
+    if impact.failures.array_len() > 0:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = impact_incomplete_outcome(
+            ref_of(meta), revision.as_str(), is_draft, draft_version, impact,
+        ))
     var doc_path = lookup_document_path(ref_of(project), ref_of(meta), target_document.as_str())
     defer: doc_path.release()
     var result = json.make_object()
@@ -1157,6 +1599,9 @@ public function handle_scene_override_apply_preview(
     result.set("proposed_value", composition.field_value_to_json(proposed))
     result.set("affected_fields", impact.changed.clone())
     result.set("masked_instances", impact.masked.clone())
+    result.set("unchanged_assignments", impact.unchanged.clone())
+    result.set("assignment", impact.assignment.clone())
+    result.set_bool("analysis_complete", true)
     var dependent_instances = json.make_array()
     var cindex: ptr_uint = 0
     while cindex < impact.changed.array_len():
@@ -1493,43 +1938,86 @@ function structural_precheck_changes(
     return Option[protocol.ResponseOutcome].none()
 
 
-function override_collection_has_path(
-    overrides: vec.Vec[composition.AuthoredOverride],
-    prefix: vec.Vec[string.String],
+function path_matches_origin_subtree(
+    resolved_path: vec.Vec[string.String],
+    origin_path: vec.Vec[string.String],
+    subtree_path: vec.Vec[string.String],
 ) -> bool:
+    let required = origin_path.len() + subtree_path.len()
+    if resolved_path.len() < required:
+        return false
     var index: ptr_uint = 0
-    while index < overrides.len():
-        let op = overrides.get(index) else:
-            break
-        let ov = unsafe: read(op)
-        if path_contains_sequence(ov.path, prefix):
-            return true
+    while index < origin_path.len():
+        let rp = resolved_path.get(index) else:
+            return false
+        let op = origin_path.get(index) else:
+            return false
+        if not unsafe: read(rp).as_str().equal(unsafe: read(op).as_str()):
+            return false
         index += 1
-    return false
+    var sub_index: ptr_uint = 0
+    while sub_index < subtree_path.len():
+        let rp = resolved_path.get(index + sub_index) else:
+            return false
+        let sp = subtree_path.get(sub_index) else:
+            return false
+        if not unsafe: read(rp).as_str().equal(unsafe: read(sp).as_str()):
+            return false
+        sub_index += 1
+    return true
 
 
-function instances_have_override_path(
-    instances: vec.Vec[composition.AuthoredInstance],
-    prefix: vec.Vec[string.String],
-) -> bool:
-    var index: ptr_uint = 0
-    while index < instances.len():
-        let ip = instances.get(index) else:
+function append_unique_string(items: ref[vec.Vec[string.String]], candidate: str) -> void:
+    if not string_vec_contains(read(items), candidate):
+        items.push(string.String.from_str(candidate))
+
+
+function collect_dependent_unpack_conflicts(
+    dep_resolved: composition.ResolvedScene,
+    dep_doc_id: str,
+    target_scene_id: str,
+    unpack_path: vec.Vec[string.String],
+    conflict_refs: ref[json.JsonValue],
+    conflicting_docs: ref[vec.Vec[string.String]],
+) -> void:
+    var pindex: ptr_uint = 0
+    while pindex < dep_resolved.provenance.len():
+        let pp = dep_resolved.provenance.get(pindex) else:
             break
-        let inst = unsafe: read(ip)
-        if inst.uses_inline:
-            if override_collection_has_path(inst.inline_overrides, prefix):
-                return true
-            if instances_have_override_path(inst.inline_instances, prefix):
-                return true
-        index += 1
-    return false
-
-
-function document_references_instance_path(document: composition.AuthoredScene, prefix: vec.Vec[string.String]) -> bool:
-    if override_collection_has_path(document.overrides, prefix):
-        return true
-    return instances_have_override_path(document.instances, prefix)
+        let record = unsafe: read(pp)
+        var li: ptr_uint = 0
+        while li < record.layers.len():
+            let lp = record.layers.get(li) else:
+                break
+            let layer = unsafe: read(lp)
+            if layer.kind.as_str().equal("override") and layer.explicit and
+                layer.owner_document.as_str().equal(dep_doc_id):
+                var matched = false
+                var oi: ptr_uint = 0
+                while oi < dep_resolved.document_origins.len():
+                    let op = dep_resolved.document_origins.get(oi) else:
+                        break
+                    let origin = unsafe: read(op)
+                    if origin.document_id.as_str().equal(target_scene_id) and
+                        path_matches_origin_subtree(record.path, origin.path, unpack_path):
+                        matched = true
+                        break
+                    oi += 1
+                if matched:
+                    append_unique_string(ref_of(conflicting_docs), dep_doc_id)
+                    var entry = json.make_object()
+                    entry.set_string("document", dep_doc_id)
+                    entry.set_string("owner", layer.owner_document.as_str())
+                    entry.set_bool("inherited", false)
+                    entry.set("authored_path", scene_edits.path_to_json(layer.path))
+                    entry.set("resolved_path", scene_edits.path_to_json(record.path))
+                    entry.set_string("node", layer.node.as_str())
+                    entry.set_string("component", layer.component.as_str())
+                    entry.set_string("field", layer.field.as_str())
+                    entry.set("value", composition.field_value_to_json(layer.value))
+                    conflict_refs.push(entry)
+            li += 1
+        pindex += 1
 
 
 function make_unpacked_local_id(path: vec.Vec[string.String], local_id: str) -> string.String:
@@ -1800,16 +2288,22 @@ public function handle_scene_instance_unpack(
     defer: release_string_list(ref_of(dependents))
     var conflicting_docs = vec.Vec[string.String].create()
     defer: release_string_list(ref_of(conflicting_docs))
+    var conflict_refs = json.make_array()
+    defer: conflict_refs.release()
     var idx: ptr_uint = 0
     while idx < dependents.len():
         let dp = dependents.get(idx) else:
             break
         let dep_id = unsafe: read(dp).as_str()
-        let dep_doc_ptr = unsafe: read(ptr_of(catalog)).find_scene(dep_id)
-        if dep_doc_ptr != null:
-            let dep_doc = unsafe: read(dep_doc_ptr)
-            if document_references_instance_path(dep_doc, path):
-                conflicting_docs.push(string.String.from_str(dep_id))
+        var dep_resolved = composition.resolve_scene_catalog(
+            ptr_of(catalog), dep_id, ptr_of(project.schema),
+        ) else as failure:
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        collect_dependent_unpack_conflicts(
+            dep_resolved, dep_id, scene_id.as_str(), path,
+            ref_of(conflict_refs), ref_of(conflicting_docs),
+        )
+        dep_resolved.release()
         idx += 1
     if conflicting_docs.len() > 0:
         var message = string.String.create()
@@ -1826,12 +2320,13 @@ public function handle_scene_instance_unpack(
             message.append(unsafe: read(cp).as_str())
             message.append("'")
             ci += 1
-        message.append(" would also need a rewrite; update or remove those references first")
+        message.append(" target this resolved subtree and would also need a rewrite; update or remove those references first")
         var diag = protocol.diag_with_target("BOBA_OUTSIDE_REFERENCE", message.as_str(), target.as_span())
         if path.len() > 0:
             diag.set("path", scene_edits.path_to_json(path))
         diag.set("dependent_documents", string_list_to_json(dependents))
         diag.set("conflicting_documents", string_list_to_json(conflicting_docs))
+        diag.set("conflicting_references", conflict_refs.clone())
         message.release()
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = diag_failure_outcome(
             meta, st.revision.as_str(), draft.version, true, diag,

@@ -2391,6 +2391,456 @@ def case_compatibility_old_stores():
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def case_preview_first_override():
+    ws, project = fresh_project("m41-preview-first-")
+    try:
+        paths = [
+            "content/scenes/arena.scene.json",
+            "content/scenes/veteran.scene.json",
+            "content/scenes/group.scene.json",
+            "content/scenes/target.scene.json",
+        ]
+        before = {p: (project / p).read_bytes() for p in paths}
+        args = {
+            "scene": "scene.arena",
+            "path": ["west", "guard"],
+            "node": "body",
+            "component": "vitals",
+            "field": "hp.current",
+        }
+        rc, impact = request(project, "scene.impact", {**args, "value": 60})
+        require(rc == 0 and impact.get("ok"), f"first override impact failed: {impact}")
+        result = impact["result"]
+        require(result.get("analysis_complete") is True, "impact not marked complete")
+        require(
+            len(result["changed"]) == 1
+            and result["changed"][0]["path"] == ["west", "guard"]
+            and result["changed"][0]["before"] == 35
+            and result["changed"][0]["after"] == 60,
+            f"first override impact changed mismatch: {result}",
+        )
+        require(result["masked"] == [], f"first override invented masked entries: {result}")
+        require(
+            result["assignment"]["document"] == "scene.arena"
+            and result["assignment"]["path"] == ["west", "guard"]
+            and result["assignment"]["replaced_existing"] is False
+            and result["assignment"]["explicit_assignment"] is True,
+            f"first override assignment metadata mismatch: {result}",
+        )
+        rc, preview = request(
+            project, "scene.override.apply_preview", {**args, "value": 60}
+        )
+        require(rc == 0 and preview.get("ok"), f"first override apply_preview failed: {preview}")
+        pv = preview["result"]
+        require(pv["preview_only"] is True and pv["applied"] is False, "preview claimed apply")
+        require(pv["cross_document"] is False, "same-document preview flagged cross-document")
+        require(
+            len(pv["affected_fields"]) == 1
+            and pv["affected_fields"][0]["path"] == ["west", "guard"]
+            and pv["affected_fields"][0]["before"] == 35
+            and pv["affected_fields"][0]["after"] == 60,
+            f"apply_preview affected_fields mismatch: {pv}",
+        )
+        require(pv["masked_instances"] == [], f"apply_preview masked mismatch: {pv}")
+        require(pv["override_to_remove"] is None, "apply_preview invented removed override")
+        require(
+            pv["assignment"]["replaced_existing"] is False
+            and pv["unchanged_assignments"] == [],
+            f"apply_preview assignment metadata mismatch: {pv}",
+        )
+        # Explicit assignment equal to inherited value must be distinguished from no assignment.
+        rc, equal_preview = request(
+            project, "scene.override.apply_preview", {**args, "value": 35}
+        )
+        require(rc == 0 and equal_preview.get("ok"), f"equal preview failed: {equal_preview}")
+        eq = equal_preview["result"]
+        require(eq["affected_fields"] == [] and eq["masked_instances"] == [], "equal preview changed effective values")
+        require(
+            len(eq["unchanged_assignments"]) == 1
+            and eq["unchanged_assignments"][0]["explicit_assignment"] is True
+            and eq["unchanged_assignments"][0]["assignment_added"] is True
+            and eq["unchanged_assignments"][0]["reason"] == "explicit_assignment_added"
+            and eq["unchanged_assignments"][0]["before"] == 35
+            and eq["unchanged_assignments"][0]["after"] == 35,
+            f"explicit equal assignment was not distinguished: {eq}",
+        )
+        rc, dependents_only = request(project, "scene.impact", args)
+        require(rc == 0 and dependents_only.get("ok"), f"dependents-only impact failed: {dependents_only}")
+        require(
+            dependents_only["result"]["changed"] == []
+            and dependents_only["result"]["unchanged"] == []
+            and dependents_only["result"]["assignment"] is None,
+            "dependents-only impact invented an assignment",
+        )
+        # Actual edit and effective diff must match the preview.
+        draft = draft_begin(project)
+        rc, edited = prop_set(
+            project, draft, "r1", 0, "scene.arena", ["west", "guard"], "body", "vitals", "hp.current", 60
+        )
+        require(rc == 0 and edited.get("ok"), f"first override edit failed: {edited}")
+        rc, diff = request(project, "draft.diff", transaction=draft)
+        require(rc == 0 and diff.get("ok"), f"draft diff failed: {diff}")
+        effective = [
+            e for e in diff["result"]["effective_changes"]
+            if e["scene"] == "scene.arena" and e["path"] == ["west", "guard"]
+        ]
+        require(
+            len(effective) == 1
+            and effective[0]["node"] == "body"
+            and effective[0]["component"] == "vitals"
+            and effective[0]["field"] == "hp.current"
+            and effective[0]["before"] == 35
+            and effective[0]["after"] == 60,
+            f"actual effective diff does not match preview: {diff}",
+        )
+        require(
+            not any(e["path"] == ["east", "guard"] for e in diff["result"]["effective_changes"]),
+            "actual diff touched east",
+        )
+        for path, content in before.items():
+            require((project / path).read_bytes() == content, f"observe preview modified {path}")
+        print("ok   - first override preview matches actual effective diff and explicit equal assignments are reported")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def case_impact_incomplete_failure():
+    ws, project = fresh_project("m41-impact-incomplete-")
+    try:
+        write_scene(
+            project,
+            "broken.scene.json",
+            {
+                "format": "boba.scene.v2",
+                "id": "scene.broken",
+                "base": "scene.missing",
+                "nodes": [],
+                "instances": [],
+                "overrides": [],
+            },
+        )
+        cfg_path = project / "boba.project.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["playable_scenes"] = ["scene.lantern", "scene.arena", "scene.broken"]
+        cfg_path.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+        args = {
+            "scene": "scene.arena",
+            "path": ["west", "guard"],
+            "node": "body",
+            "component": "vitals",
+            "field": "hp.current",
+            "value": 60,
+        }
+        rc, impact = request(project, "scene.impact", args)
+        require(rc != 0 and impact.get("ok") is False, f"incomplete impact reported success: {impact}")
+        diag = impact["diagnostics"][0]
+        require(
+            diag["code"] == "BOBA_IMPACT_INCOMPLETE"
+            and diag.get("root") == "scene.broken"
+            and diag.get("cause", {}).get("code") == "BOBA_MISSING_REFERENCE"
+            and any(f.get("root") == "scene.broken" for f in diag.get("failures", [])),
+            f"incomplete impact diagnostic missing root/cause: {diag}",
+        )
+        rc, preview = request(project, "scene.override.apply_preview", args)
+        require(rc != 0 and preview.get("ok") is False, f"incomplete apply_preview reported success: {preview}")
+        pdiag = preview["diagnostics"][0]
+        require(
+            pdiag["code"] == "BOBA_IMPACT_INCOMPLETE"
+            and pdiag.get("root") == "scene.broken"
+            and pdiag.get("cause", {}).get("code") == "BOBA_MISSING_REFERENCE",
+            f"incomplete apply_preview diagnostic missing root/cause: {pdiag}",
+        )
+        rc, summary = request(project, "project.summary")
+        require(rc != 0 and summary.get("ok") is False, f"loader accepted unresolvable root: {summary}")
+        ldiag = summary["diagnostics"][0]
+        require(
+            ldiag["code"] == "BOBA_MISSING_REFERENCE" and "broken.scene.json" in ldiag["message"],
+            f"public loader diagnostic mismatch: {ldiag}",
+        )
+        print("ok   - incomplete impact identifies failed root and cause; loader rejects unresolvable roots")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def case_undo_revalidates_dependent_roots():
+    ws, project = fresh_project("m41-undo-dependent-")
+    try:
+        shared = {
+            "format": "boba.scene.v1",
+            "id": "scene.shared_base",
+            "nodes": [
+                {
+                    "id": "hero",
+                    "name": "Hero",
+                    "enabled": True,
+                    "parent": None,
+                    "components": [
+                        {"id": "vitals", "type": "demo.health", "fields": {"hp.current": 20, "hp.maximum": 50}},
+                        {"id": "encounter", "type": "demo.encounter", "fields": {"encounter.heavy_strike_available": True}},
+                    ],
+                },
+                {
+                    "id": "beetle",
+                    "name": "Cave Beetle",
+                    "enabled": True,
+                    "parent": None,
+                    "components": [
+                        {"id": "vitals", "type": "demo.health", "fields": {"hp.current": 30, "hp.maximum": 30}}
+                    ],
+                },
+            ],
+        }
+        dependent = {
+            "format": "boba.scene.v2",
+            "id": "scene.dependent",
+            "base": "scene.shared_base",
+            "nodes": [],
+            "instances": [],
+            "overrides": [],
+        }
+        write_scene(project, "shared_base.scene.json", shared)
+        dependent_path = write_scene(project, "dependent.scene.json", dependent)
+        original_dependent = dependent_path.read_bytes()
+        cfg_path = project / "boba.project.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["playable_scenes"] = ["scene.lantern", "scene.dependent"]
+        cfg_path.write_text(json.dumps(cfg, indent=2, sort_keys=True) + "\n")
+        draft = draft_begin(project)
+        rc, set_resp = prop_set(
+            project, draft, "r1", 0, "scene.shared_base", [], "hero", "vitals", "hp.maximum", 80
+        )
+        require(rc == 0 and set_resp.get("ok"), f"max edit failed: {set_resp}")
+        rc, commit = request(
+            project, "draft.commit", transaction=draft, expected_revision="r1", expected_draft_version=1
+        )
+        require(rc == 0 and commit.get("ok") and commit["revision"] == "r2", f"max commit failed: {commit}")
+        shared_path = project / "content/scenes/shared_base.scene.json"
+        committed_shared = shared_path.read_bytes()
+        dependent["overrides"] = [
+            {
+                "path": [],
+                "node": "hero",
+                "component": "vitals",
+                "field": "hp.current",
+                "value": 70,
+            }
+        ]
+        dependent_path.write_text(json.dumps(dependent, indent=2, sort_keys=True) + "\n")
+        dependent_bytes = dependent_path.read_bytes()
+        state_path = project / ".boba/state.json"
+        state_before = state_path.read_bytes()
+        rc, undo = request(project, "history.undo", expected_revision="r2")
+        require(rc != 0 and undo.get("ok") is False, f"invalid dependent undo succeeded: {undo}")
+        udiag = undo["diagnostics"][0]
+        require(
+            udiag["code"] == "BOBA_INVARIANT"
+            and udiag.get("root") == "scene.dependent"
+            and udiag.get("cause", {}).get("code") == "BOBA_INVARIANT",
+            f"dependent undo diagnostic mismatch: {udiag}",
+        )
+        require(shared_path.read_bytes() == committed_shared, "rejected undo modified shared bytes")
+        require(dependent_path.read_bytes() == dependent_bytes, "rejected undo modified dependent bytes")
+        require(state_path.read_bytes() == state_before, "rejected undo modified revision/history state")
+        rc, inspect = request(project, "scene.inspect", {"scene": "scene.dependent"})
+        hero_current = scene_field_value(inspect, [], "hero", "vitals", "hp.current")
+        require(rc == 0 and hero_current == 70, "rejected undo changed runtime view")
+        dependent_path.write_bytes(original_dependent)
+        rc, undo2 = request(project, "history.undo", expected_revision="r2")
+        require(
+            rc == 0 and undo2.get("ok") and undo2["revision"] == "r3" and undo2["result"]["undone_revision"] == "r2",
+            f"valid dependent undo failed: {undo2}",
+        )
+        shared_obj = json.loads(shared_path.read_text())
+        hero_max = None
+        for node in shared_obj["nodes"]:
+            if node["id"] == "hero":
+                for comp in node["components"]:
+                    if comp["id"] == "vitals":
+                        hero_max = comp["fields"]["hp.maximum"]
+        require(hero_max == 50, f"valid undo did not restore shared maximum: {shared_obj}")
+        require(dependent_path.read_bytes() == original_dependent, "valid undo changed unrelated dependent file")
+        print("ok   - undo revalidates dependent playable roots and preserves state on rejection")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def install_unpack_identity_fixtures(project, include_conflicts):
+    core = {
+        "format": "boba.scene.v1",
+        "id": "scene.guard_core",
+        "nodes": [
+            {
+                "id": "core",
+                "name": "Core",
+                "enabled": True,
+                "parent": None,
+                "components": [
+                    {"id": "vitals", "type": "demo.health", "fields": {"hp.current": 10, "hp.maximum": 20}}
+                ],
+            }
+        ],
+    }
+    unit = {
+        "format": "boba.scene.v2",
+        "id": "scene.guard_unit",
+        "nodes": [],
+        "instances": [{"id": "inner", "parent": None, "scene": "scene.guard_core"}],
+        "overrides": [],
+    }
+    barracks = {
+        "format": "boba.scene.v2",
+        "id": "scene.barracks",
+        "nodes": [],
+        "instances": [{"id": "guard", "parent": None, "scene": "scene.guard_unit"}],
+        "overrides": [],
+    }
+    castle = {
+        "format": "boba.scene.v2",
+        "id": "scene.castle",
+        "nodes": [],
+        "instances": [{"id": "guard", "parent": None, "scene": "scene.guard_unit"}],
+        "overrides": [],
+    }
+    level = {
+        "format": "boba.scene.v2",
+        "id": "scene.level",
+        "nodes": [],
+        "instances": [
+            {"id": "barracks", "parent": None, "scene": "scene.barracks"},
+            {"id": "castle", "parent": None, "scene": "scene.castle"},
+        ],
+        "overrides": [
+            {
+                "path": ["castle", "guard", "inner"],
+                "node": "core",
+                "component": "vitals",
+                "field": "hp.current",
+                "value": 15,
+            }
+        ],
+    }
+    write_scene(project, "guard_core.scene.json", core)
+    write_scene(project, "guard_unit.scene.json", unit)
+    write_scene(project, "barracks.scene.json", barracks)
+    write_scene(project, "castle.scene.json", castle)
+    write_scene(project, "level.scene.json", level)
+    if include_conflicts:
+        inherited = {
+            "format": "boba.scene.v2",
+            "id": "scene.level_inherited",
+            "base": "scene.level",
+            "nodes": [],
+            "instances": [],
+            "overrides": [
+                {
+                    "path": ["barracks", "guard", "inner"],
+                    "node": "core",
+                    "component": "vitals",
+                    "field": "hp.current",
+                    "value": 14,
+                }
+            ],
+        }
+        outer = {
+            "format": "boba.scene.v2",
+            "id": "scene.outer",
+            "nodes": [],
+            "instances": [{"id": "level", "parent": None, "scene": "scene.level"}],
+            "overrides": [
+                {
+                    "path": ["level", "barracks", "guard", "inner"],
+                    "node": "core",
+                    "component": "vitals",
+                    "field": "hp.current",
+                    "value": 13,
+                }
+            ],
+        }
+        write_scene(project, "level_inherited.scene.json", inherited)
+        write_scene(project, "outer.scene.json", outer)
+
+
+def case_unpack_reference_identity():
+    ws, project = fresh_project("m41-unpack-identity-ok-")
+    try:
+        install_unpack_identity_fixtures(project, False)
+        draft = draft_begin(project)
+        rc, unpack = request(
+            project,
+            "scene.instance.unpack",
+            {"scene": "scene.barracks", "path": ["guard"]},
+            transaction=draft,
+            expected_revision="r1",
+            expected_draft_version=0,
+        )
+        require(
+            rc == 0 and unpack.get("ok"),
+            f"unpack blocked by unrelated same-named instance: {unpack}",
+        )
+        rc, diff = request(project, "draft.diff", transaction=draft)
+        require(
+            rc == 0
+            and diff["result"]["source_changes"][0]["path"] == "content/scenes/barracks.scene.json"
+            and diff["result"]["source_changes"][0]["kind"] == "scene.instance.unpack",
+            f"unpack changed wrong document: {diff}",
+        )
+        rc, level_doc = request(project, "scene.inspect", {"scene": "scene.level"})
+        require(rc == 0 and level_doc.get("ok"), f"level inspect failed: {level_doc}")
+        require(
+            level_doc["result"]["document"]["overrides"][0]["path"] == ["castle", "guard", "inner"],
+            "unrelated castle override was rewritten",
+        )
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    ws, project = fresh_project("m41-unpack-identity-conflict-")
+    try:
+        install_unpack_identity_fixtures(project, True)
+        draft = draft_begin(project)
+        barracks_before = (project / "content/scenes/barracks.scene.json").read_bytes()
+        rc, unpack = request(
+            project,
+            "scene.instance.unpack",
+            {"scene": "scene.barracks", "path": ["guard"]},
+            transaction=draft,
+            expected_revision="r1",
+            expected_draft_version=0,
+        )
+        require(
+            rc != 0 and unpack.get("ok") is False,
+            f"unpack accepted real nested/inherited references: {unpack}",
+        )
+        diag = unpack["diagnostics"][0]
+        require(diag["code"] == "BOBA_OUTSIDE_REFERENCE", f"unpack conflict code mismatch: {diag}")
+        conflicts = diag.get("conflicting_references", [])
+        owners = {c["owner"] for c in conflicts}
+        docs = {c["document"] for c in conflicts}
+        require(
+            "scene.level_inherited" in owners
+            and "scene.outer" in owners
+            and "scene.level_inherited" in diag.get("conflicting_documents", [])
+            and "scene.outer" in diag.get("conflicting_documents", []),
+            f"nested/inherited conflicts missing owner identity: {diag}",
+        )
+        require(
+            all(c["resolved_path"][0] != "castle" for c in conflicts)
+            and any(c["resolved_path"] == ["barracks", "guard", "inner"] for c in conflicts if c["document"] == "scene.level_inherited")
+            and any(c["resolved_path"] == ["level", "barracks", "guard", "inner"] for c in conflicts if c["document"] == "scene.outer"),
+            f"conflict resolved paths mismatch: {conflicts}",
+        )
+        require(
+            "scene.level_inherited" in docs and "scene.outer" in docs,
+            f"conflict docs missing: {conflicts}",
+        )
+        require(
+            (project / "content/scenes/barracks.scene.json").read_bytes() == barracks_before,
+            "rejected unpack modified source bytes",
+        )
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+    print("ok   - unpack conflict checks use resolved owner-qualified identity for nested and inherited references")
+
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     require(
@@ -2410,6 +2860,10 @@ def main():
     case_cycles_limits_and_diagnostics()
     case_discovery_simulation()
     case_compatibility_old_stores()
+    case_preview_first_override()
+    case_impact_incomplete_failure()
+    case_undo_revalidates_dependent_roots()
+    case_unpack_reference_identity()
     print("m41 scene cases OK")
     return 0
 

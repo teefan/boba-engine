@@ -81,6 +81,32 @@ public function build_committed_catalog(
     return Result[composition.SceneCatalog, errors.RuntimeError].success(value = catalog)
 
 
+public function build_committed_catalog_authored(
+    project: ref[project_mod.Project],
+) -> Result[composition.SceneCatalog, errors.RuntimeError]:
+    var scenes = project_mod.load_scene_documents_authored(ref_of(project)) else as failure:
+        return Result[composition.SceneCatalog, errors.RuntimeError].failure(error = failure)
+    defer: project_mod.release_loaded_scenes(ref_of(scenes))
+    var catalog = composition.SceneCatalog.create()
+    var completed = false
+    defer:
+        if not completed:
+            catalog.release()
+    var index: ptr_uint = 0
+    while index < scenes.len():
+        let sp = scenes.get(index) else:
+            break
+        let loaded = unsafe: read(sp)
+        var added = composition.scene_catalog_add(
+            ref_of(catalog), loaded.authored, ptr_of(project.schema),
+        ) else as failure:
+            return Result[composition.SceneCatalog, errors.RuntimeError].failure(error = failure)
+        let _ = added
+        index += 1
+    completed = true
+    return Result[composition.SceneCatalog, errors.RuntimeError].success(value = catalog)
+
+
 public function build_draft_catalog(
     project: ref[project_mod.Project],
     draft: state_mod.Draft,

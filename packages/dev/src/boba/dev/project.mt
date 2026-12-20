@@ -751,7 +751,7 @@ function context_scene_error(failure: errors.RuntimeError, rel_path: str) -> err
     return errors.RuntimeError(code = owned.code, message = result)
 
 
-public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[LoadedScene], errors.RuntimeError]:
+public function load_scene_documents_authored(project: ref[Project]) -> Result[vec.Vec[LoadedScene], errors.RuntimeError]:
     var files = try collect_content_files(ref_of(project), ".scene.json")
     defer: release_content_files(ref_of(files))
     var result = vec.Vec[LoadedScene].create()
@@ -813,6 +813,16 @@ public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[Lo
             document = scene_mod.SceneSpec.create(),
         ))
         index += 1
+    completed = true
+    return Result[vec.Vec[LoadedScene], errors.RuntimeError].success(value = result)
+
+
+public function load_scene_documents(project: ref[Project]) -> Result[vec.Vec[LoadedScene], errors.RuntimeError]:
+    var result = try load_scene_documents_authored(ref_of(project))
+    var completed = false
+    defer:
+        if not completed:
+            release_loaded_scenes(ref_of(result))
     var catalog = composition.SceneCatalog.create()
     defer: catalog.release()
     var cindex: ptr_uint = 0

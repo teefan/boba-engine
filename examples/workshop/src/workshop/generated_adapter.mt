@@ -8,8 +8,8 @@ import boba.runtime.world as world_mod
 import workshop.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "74ba35b7fb82490222b663dbd7321f3238039b221ba1d6e99dc0de1542f8a829"
-public const GENERATED_RUNNER_FINGERPRINT: str = "c0120ebb058bb1b828567f9efd527dd72999cc0dceb513ee02f731413143e9e9"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "2c37f243dd8e7bf4d01dd2ec80d93682d59f1860817c4f0497bc139cbcfe12c6"
+public const GENERATED_RUNNER_FINGERPRINT: str = "6f01cf646754e0f2eafeb12c3d27953c6b3d7abbde90baa10298d6fee0f5ada0"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "a341e480639ba2773bc755c23200400ad8859599aa657444fce4c3e6b29b654a"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/workshop/schema.mt"
 public const GENERATED_ANALYSIS_SHA256: str = "1158d89623a15460ea338d3d9d951a219c1f12c32c721edc0f87745fc3a1158d"

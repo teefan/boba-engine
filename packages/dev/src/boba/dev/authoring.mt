@@ -1249,18 +1249,58 @@ public function handle_draft_commit(
     ))
 
 
-function document_contains_value_match(
+function history_playable_root_ids(
+    project: ref[project_mod.Project],
+    catalog: ptr[composition.SceneCatalog],
+) -> vec.Vec[string.String]:
+    var roots = vec.Vec[string.String].create()
+    if project.playable_scenes.len() > 0:
+        var index: ptr_uint = 0
+        while index < project.playable_scenes.len():
+            let ip = project.playable_scenes.get(index) else:
+                break
+            roots.push(string.String.from_str(unsafe: read(ip).as_str()))
+            index += 1
+        return roots
+    let catalog_ref = unsafe: read(catalog)
+    var eindex: ptr_uint = 0
+    while eindex < catalog_ref.entries.len():
+        let ep = catalog_ref.entries.get(eindex) else:
+            break
+        roots.push(string.String.from_str(unsafe: read(ep).id.as_str()))
+        eindex += 1
+    return roots
+
+
+function history_diag(
+    code: str,
+    message: str,
+    root_id: str,
+    cause_code: str,
+    cause_message: str,
+    details: json.JsonValue,
+) -> json.JsonValue:
+    var diag = protocol.diag_basic(code, message)
+    diag.set_string("root", root_id)
+    var cause = json.make_object()
+    cause.set_string("code", cause_code)
+    cause.set_string("message", cause_message)
+    diag.set("cause", cause)
+    if not details.is_null():
+        diag.set("details", details.clone())
+    return diag
+
+
+function revalidate_history_restoration(
     project: ref[project_mod.Project],
     restored: composition.AuthoredScene,
-    rec_path: str,
-) -> Result[bool, errors.RuntimeError]:
+) -> Result[Option[json.JsonValue], errors.RuntimeError]:
     var scenes = project_mod.load_scene_documents(ref_of(project)) else as failure:
-        return Result[bool, errors.RuntimeError].failure(error = failure)
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
     defer: project_mod.release_loaded_scenes(ref_of(scenes))
     var catalog = composition.SceneCatalog.create()
     defer: catalog.release()
     var restored_id = restored.id.as_str()
-    var added_restored = false
     var index: ptr_uint = 0
     while index < scenes.len():
         let sp = scenes.get(index) else:
@@ -1270,27 +1310,108 @@ function document_contains_value_match(
             index += 1
             continue
         var added = composition.scene_catalog_add(ref_of(catalog), loaded.authored, ptr_of(project.schema)) else as failure:
-            return Result[bool, errors.RuntimeError].failure(error = failure)
+            return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
         let _ = added
         index += 1
     var add_restored = composition.scene_catalog_add(ref_of(catalog), restored, ptr_of(project.schema)) else as failure:
-        return Result[bool, errors.RuntimeError].failure(error = failure)
+        return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
     let _ = add_restored
-    var diagnostics = json.make_array()
-    defer: diagnostics.release()
-    var resolved = composition.resolve_scene_catalog(
-        ptr_of(catalog), restored_id, ptr_of(project.schema),
-    ) else as failure:
-        return Result[bool, errors.RuntimeError].failure(error = failure)
-    defer: resolved.release()
-    if schema_requires_runner_validation(ref_of(project)) and is_playable_scene(ref_of(project), restored_id):
-        let valid = validate_flat_scene(
-            ref_of(project), ref_of(resolved.scene), ref_of(diagnostics),
-        ) else as failure:
-            return Result[bool, errors.RuntimeError].failure(error = failure)
-        if not valid:
-            return Result[bool, errors.RuntimeError].success(value = false)
-    return Result[bool, errors.RuntimeError].success(value = true)
+    var roots = history_playable_root_ids(ref_of(project), ptr_of(catalog))
+    defer:
+        var ri: ptr_uint = 0
+        while ri < roots.len():
+            let rp = roots.get(ri) else:
+                break
+            unsafe: read(rp).release()
+            ri += 1
+        roots.release()
+    var runner_required = schema_requires_runner_validation(ref_of(project))
+    var rindex: ptr_uint = 0
+    while rindex < roots.len():
+        let rp = roots.get(rindex) else:
+            break
+        let root_id = unsafe: read(rp).as_str()
+        var resolved_opt = composition.resolve_scene_catalog(
+            ptr_of(catalog), root_id, ptr_of(project.schema),
+        )
+        var resolved: composition.ResolvedScene
+        var resolved_ok = false
+        match resolved_opt:
+            Result.success as payload:
+                resolved = payload.value
+                resolved_ok = true
+            Result.failure as failure:
+                var cause_code = string.String.from_str(failure.error.code.as_str())
+                var cause_message = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                var message = string.String.create()
+                message.append("undo would make playable root '")
+                message.append(root_id)
+                message.append("' unresolvable: ")
+                message.append(cause_code.as_str())
+                message.append(": ")
+                message.append(cause_message.as_str())
+                let diag = history_diag(
+                    "BOBA_INVARIANT", message.as_str(), root_id,
+                    cause_code.as_str(), cause_message.as_str(), json.make_null(),
+                )
+                message.release()
+                cause_code.release()
+                cause_message.release()
+                return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                    value = Option[json.JsonValue].some(value = diag),
+                )
+        if resolved_ok:
+            if runner_required and is_playable_scene(ref_of(project), root_id):
+                var diagnostics = json.make_array()
+                var root_valid = validate_flat_scene(
+                    ref_of(project), ref_of(resolved.scene), ref_of(diagnostics),
+                ) else as failure:
+                    resolved.release()
+                    diagnostics.release()
+                    return Result[Option[json.JsonValue], errors.RuntimeError].failure(error = failure)
+                if not root_valid:
+                    var cause_code = string.String.from_str("BOBA_INVARIANT")
+                    var cause_message = string.String.from_str("playable root failed runtime validation")
+                    if diagnostics.array_len() > 0:
+                        var first_ptr = diagnostics.array_get(0)
+                        if first_ptr != null:
+                            let first = first_ptr
+                            match unsafe: read(first).get_string("code"):
+                                Option.some as value:
+                                    cause_code.release()
+                                    cause_code = string.String.from_str(value.value)
+                                Option.none:
+                                    pass
+                            match unsafe: read(first).get_string("message"):
+                                Option.some as value:
+                                    cause_message.release()
+                                    cause_message = string.String.from_str(value.value)
+                                Option.none:
+                                    pass
+                    var message = string.String.create()
+                    message.append("undo would violate invariants for playable root '")
+                    message.append(root_id)
+                    message.append("': ")
+                    message.append(cause_code.as_str())
+                    message.append(": ")
+                    message.append(cause_message.as_str())
+                    let diag = history_diag(
+                        "BOBA_INVARIANT", message.as_str(), root_id,
+                        cause_code.as_str(), cause_message.as_str(), diagnostics,
+                    )
+                    message.release()
+                    cause_code.release()
+                    cause_message.release()
+                    diagnostics.release()
+                    resolved.release()
+                    return Result[Option[json.JsonValue], errors.RuntimeError].success(
+                        value = Option[json.JsonValue].some(value = diag),
+                    )
+                diagnostics.release()
+            resolved.release()
+        rindex += 1
+    return Result[Option[json.JsonValue], errors.RuntimeError].success(value = Option[json.JsonValue].none())
 
 
 public function handle_history_undo(
@@ -1341,12 +1462,15 @@ public function handle_history_undo(
                 meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
             ))
         defer: restored_doc.release()
-        let valid = try document_contains_value_match(ref_of(project), restored_doc, rec.path.as_str())
-        if not valid:
-            var diag = protocol.diag_basic("BOBA_INVARIANT", "undone scene does not satisfy runtime validation")
-            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
-                meta.request_id.as_str(), st.revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
-            ))
+        let history_check = try revalidate_history_restoration(ref_of(project), restored_doc)
+        match history_check:
+            Option.some as history_diag_value:
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0,
+                    protocol.diagnostics_one(history_diag_value.value), 1,
+                ))
+            Option.none:
+                pass
         var restored_json = composition.scene_document_to_json(restored_doc)
         defer: restored_json.release()
         var rendered = json.render_json_pretty(restored_json)

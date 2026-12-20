@@ -8,8 +8,8 @@ import boba.runtime.world as world_mod
 import orchard.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "9d2dcf6be172ec3df1ed9b65c2eb2396b1515a940e1ea398adbeaa26ffe587d4"
-public const GENERATED_RUNNER_FINGERPRINT: str = "80fd165d8d5190754d2a4aafc3e435c16c09eaa6bb8cc5dc09404a9638fb39aa"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "f2811dda544259cfc9412ac9d2d3a8a689daf85cd75c2593dd9e2624096a54bb"
+public const GENERATED_RUNNER_FINGERPRINT: str = "cd088efbd63522e1273ae530adf98a8cbbf8c24bbdf7f74f4404c7665a11c150"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "59dca8ace0c0306a1429b11d1f743556b01f604e253e60ab5883f3108aa5831e"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/orchard/schema.mt"
 public const GENERATED_ANALYSIS_SHA256: str = "30e991b1f635263c1183f532374e963b0fff8b208cf800f41180edfd66f2af9d"
