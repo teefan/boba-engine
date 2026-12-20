@@ -13,7 +13,7 @@
 | Vendored bootstrap layout | `/home/teefan/Projects/MilkTea/MTLang/vendor/bootstrap/linux-x86_64/mtc`, std `/home/teefan/Projects/MilkTea/MTLang/std` |
 | Host / C compiler | Linux `6.18.68-1-MANJARO` x86_64, glibc 2.44, `cc (GCC) 16.2.1 20260810` |
 | Working tree | Clean except pre-existing untracked `boba-engine.md` (not committed) |
-| Push / CI | Not pushed (assignment requires separate authorization); **no remote CI run exists for these local commits**. Older green run `50584138015` was on baseline `d13ffaa` only. |
+| Push / CI | Pushed to `origin/main` (`d13ffaa..1d09efe`, authorized separately). [CI run `50593013282`](https://github.com/teefan/boba-engine/actions/runs/50593013282) **passed** on `1d09efe13ae78be443e5281dcafb6d82870f03c4` (job `Verify M0-M3.5`, 1m53s). Older baseline run `50584138015` was on `d13ffaa` only. |
 
 Exact verification commands run:
 
@@ -41,7 +41,7 @@ MTC_BIN=/home/teefan/Projects/MilkTea/MTLang/vendor/bootstrap/linux-x86_64/mtc \
 | 2 — Authored→runtime resolution | **Passed** | `packages/runtime/src/boba/runtime/composition.mt`, `schemas/boba.scene.v2.schema.json`, runtime tests (33 passed incl. sanitized), compiled consumer `tools/scene_consumer` (`west=60 east=45 target_template=20 veteran_template=35 fresh_west=35`). |
 | 3 — CLI/draft pipeline | **Passed** | Operations wired in `protocol.mt`/`operations.mt` and `composition_ops.mt`/`authoring.mt`/`discovery.mt`; all M4.1 cases pass; old M3.5/M3.6 suites and demo transcript pass. |
 | 4 — Prove behavior | **Passed** | `tools/m41_scene_demo.py`, `tools/m41_scene_cases_test.py` cover all table rows; memory stress includes load/resolve/instantiate/fail/release cycles; repeated-instance 64× bench measured below. |
-| 5 — Review/handoff | **Passed** | Clean-copy full `verify.sh` exit 0 locally and with the vendored bootstrap compiler layout, docs updated, final diff reviewed, no suppress-warnings edits; remote CI not run because commits are local only. |
+| 5 — Review/handoff | **Passed** | Clean-copy full `verify.sh` exit 0 locally and with the vendored bootstrap compiler layout, docs updated, final diff reviewed, no suppress-warnings edits; pushed after separate authorization and remote CI passed on `1d09efe`. |
 
 ## Verification results (clean copy @ `9d349d0`)
 
@@ -62,7 +62,7 @@ MTC_BIN=/home/teefan/Projects/MilkTea/MTLang/vendor/bootstrap/linux-x86_64/mtc \
   - Stress RSS (80 cycles, warm-up 20, includes composition load/resolve/instantiate/fail/release each cycle): `rss_warmup_kb=6932 rss_final_kb=6944 checksum=16000` (near-plateau, no runaway growth; Valgrind confirms no leak).
   - Composition repeated-instance bench (64 instances of reusable group under a stage): `resolved_nodes=129 components=64 resolve_ms=4.534333 instantiate_ms=0.972202 rss_kb=8328`.
   - Valgrind Memcheck (10 cycles): `in use at exit: 0 bytes in 0 blocks`; `19,399 allocs, 19,399 frees, 2,590,679 bytes allocated`; `All heap blocks were freed -- no leaks are possible`; `ERROR SUMMARY: 0 errors from 0 contexts`.
-- **CI:** no remote CI result for `9d349d0` because no push was performed. The previous baseline CI run (`50584138015`) is green for `d13ffaa` only and is not evidence for M4.1.
+- **CI:** after push authorization, GitHub Actions [run `50593013282`](https://github.com/teefan/boba-engine/actions/runs/50593013282) completed **successfully** for `1d09efe13ae78be443e5281dcafb6d82870f03c4` (`Verify M0-M3.5`, 1m53s; actions/checkout Node 20 deprecation annotation only). Older baseline run `50584138015` is green for `d13ffaa` only.
 
 ## Implemented behavior
 
@@ -95,4 +95,4 @@ MTC_BIN=/home/teefan/Projects/MilkTea/MTLang/vendor/bootstrap/linux-x86_64/mtc \
 - **`playable_scenes`:** projects with reusable fragments must declare playable roots to avoid running game-specific invariants on fragments; absent list retains old all-documents validation behavior.
 - **Compiler metadata:** live `mtc inspect` remains blocked on pinned `mtc 0.39.1`; explicit legacy metadata modes remain supported and reported blocked/legacy.
 - **Memory evidence:** RSS stress showed a small (~12 KB) allocator-residency delta after warm-up rather than exact equality; Valgrind Memcheck and sanitizers show zero leaks/errors. No hardware-specific pass thresholds were introduced.
-- **CI:** local commits were not pushed by instruction; remote CI has not run on M4.1 revisions. The working tree is clean apart from the pre-existing untracked `boba-engine.md`.
+- **CI:** `main` was pushed to `origin/main` (`d13ffaa..1d09efe`) after separate authorization, and remote CI passed on `1d09efe`. The working tree is clean apart from the pre-existing untracked `boba-engine.md`.
