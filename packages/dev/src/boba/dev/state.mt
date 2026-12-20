@@ -42,6 +42,9 @@ public struct CommitRecord:
     edit_kind: string.String
     before_document: json.JsonValue
     after_document: json.JsonValue
+    txn_id: string.String
+    redo_of: string.String
+    changes: json.JsonValue
 
 
 public struct ProjectState:
@@ -51,6 +54,7 @@ public struct ProjectState:
     next_draft: ulong
     next_report: ulong
     history: vec.Vec[CommitRecord]
+    redo_stack: vec.Vec[string.String]
 
 
 public struct DraftDocument:
@@ -63,6 +67,7 @@ public struct DraftDocument:
     edit_address: json.JsonValue
     edit_before: json.JsonValue
     edit_after: json.JsonValue
+    is_new: bool
 
 
 public struct DraftResource:
@@ -75,14 +80,17 @@ public struct DraftResource:
     edit_address: json.JsonValue
     edit_before: json.JsonValue
     edit_after: json.JsonValue
+    is_new: bool
 
 
 public struct Draft:
     id: string.String
     owner: string.String
+    mode: string.String
     base_revision: string.String
     base_schema_fingerprint: string.String
     base_runner_fingerprint: string.String
+    base_scenario_fingerprint: string.String
     version: long
     documents: vec.Vec[DraftDocument]
     resources: vec.Vec[DraftResource]
@@ -134,6 +142,9 @@ extending CommitRecord:
         this.edit_kind.release()
         this.before_document.release()
         this.after_document.release()
+        this.txn_id.release()
+        this.redo_of.release()
+        this.changes.release()
 
 
 extending ProjectState:
@@ -145,6 +156,7 @@ extending ProjectState:
             next_draft = 1ul,
             next_report = 1ul,
             history = vec.Vec[CommitRecord].create(),
+            redo_stack = vec.Vec[string.String].create(),
         )
 
     public editable function release() -> void:
@@ -157,6 +169,13 @@ extending ProjectState:
             unsafe: read(item).release()
             index += 1
         this.history.release()
+        var rindex: ptr_uint = 0
+        while rindex < this.redo_stack.len():
+            let rp = this.redo_stack.get(rindex) else:
+                break
+            unsafe: read(rp).release()
+            rindex += 1
+        this.redo_stack.release()
 
     public function next_revision_id() -> string.String:
         var result = string.String.create()
@@ -195,9 +214,11 @@ extending Draft:
     public editable function release() -> void:
         this.id.release()
         this.owner.release()
+        this.mode.release()
         this.base_revision.release()
         this.base_schema_fingerprint.release()
         this.base_runner_fingerprint.release()
+        this.base_scenario_fingerprint.release()
         var index: ptr_uint = 0
         while index < this.documents.len():
             let item = this.documents.get(index) else:
@@ -381,9 +402,20 @@ function state_to_json(state: ProjectState) -> json.JsonValue:
         obj.set_string("edit_kind", entry.edit_kind.as_str())
         obj.set("before_document", entry.before_document.clone())
         obj.set("after_document", entry.after_document.clone())
+        obj.set_string("txn_id", entry.txn_id.as_str())
+        obj.set_string("redo_of", entry.redo_of.as_str())
+        obj.set("changes", entry.changes.clone())
         history_array.push(obj)
         index += 1
     root.set("history", history_array)
+    var redo_arr = json.make_array()
+    var rindex: ptr_uint = 0
+    while rindex < state.redo_stack.len():
+        let rp = state.redo_stack.get(rindex) else:
+            break
+        redo_arr.push_string(unsafe: read(rp).as_str())
+        rindex += 1
+    root.set("redo_stack", redo_arr)
     return root
 
 
@@ -411,8 +443,9 @@ function parse_state_json(
     root: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
 ) -> Result[ProjectState, errors.RuntimeError]:
-    let keys = array[str, 6](
+    let keys = array[str, 7](
         "format", "revision", "next_revision", "next_draft", "next_report", "history",
+        "redo_stack",
     )
     match doc_util.check_allowed_keys(root, keys.as_span(), "state"):
         Option.some as issue:
@@ -447,10 +480,11 @@ function parse_state_json(
         while index < unsafe: read(history_field).array_len():
             let item = unsafe: read(history_field).array_get(index) else:
                 break
-            var entry_keys = array[str, 17](
+            var entry_keys = array[str, 20](
                 "revision", "previous", "kind", "path", "scene", "node",
                 "component", "type_id", "field", "before", "after", "before_hash",
                 "after_hash", "undo_of", "edit_kind", "before_document", "after_document",
+                "txn_id", "redo_of", "changes",
             )
             match doc_util.check_allowed_keys(item, entry_keys.as_span(), "history entry"):
                 Option.some as issue:
@@ -469,27 +503,43 @@ function parse_state_json(
                 if not unsafe: read(after_doc_field).is_null():
                     after_doc_json.release()
                     after_doc_json = unsafe: read(after_doc_field).clone()
+            var changes_json = json.make_null()
+            let changes_field = unsafe: read(item).get("changes")
+            if changes_field != null:
+                if not unsafe: read(changes_field).is_null():
+                    changes_json.release()
+                    changes_json = unsafe: read(changes_field).clone()
             var rec = CommitRecord(
                 revision = try doc_util.req_string(item, "revision", "history entry"),
                 previous = try doc_util.req_string(item, "previous", "history entry"),
                 kind = try doc_util.req_string(item, "kind", "history entry"),
-                path = try doc_util.req_string(item, "path", "history entry"),
-                scene = try doc_util.req_string(item, "scene", "history entry"),
+                path = try doc_util.opt_string(item, "path", ""),
+                scene = try doc_util.opt_string(item, "scene", ""),
                 node = try doc_util.opt_string(item, "node", ""),
                 component = try doc_util.opt_string(item, "component", ""),
                 type_id = try doc_util.opt_string(item, "type_id", ""),
                 field = try doc_util.opt_string(item, "field", ""),
                 before_value = value_mod.field_bool(false),
                 after_value = value_mod.field_bool(false),
-                before_hash = try doc_util.req_string(item, "before_hash", "history entry"),
-                after_hash = try doc_util.req_string(item, "after_hash", "history entry"),
+                before_hash = try doc_util.opt_string(item, "before_hash", ""),
+                after_hash = try doc_util.opt_string(item, "after_hash", ""),
                 undo_of = try doc_util.opt_string(item, "undo_of", ""),
                 edit_kind = try doc_util.opt_string(item, "edit_kind", "property.set"),
                 before_document = before_doc_json,
                 after_document = after_doc_json,
+                txn_id = try doc_util.opt_string(item, "txn_id", ""),
+                redo_of = try doc_util.opt_string(item, "redo_of", ""),
+                changes = changes_json,
             )
             let has_doc_forms = rec.before_document.kind != json.JsonKind.null_ or rec.after_document.kind != json.JsonKind.null_
-            if has_doc_forms:
+            let has_changes = rec.changes.kind != json.JsonKind.null_
+            if has_changes and rec.changes.is_array():
+                pass
+            if has_changes:
+                if not rec.changes.is_array():
+                    rec.release()
+                    return history_corrupt[ProjectState]("history changes must be an array")
+            else if has_doc_forms:
                 if rec.before_document.kind == json.JsonKind.null_ or rec.after_document.kind == json.JsonKind.null_:
                     rec.release()
                     return history_corrupt[ProjectState]("history document forms must be complete")
@@ -565,6 +615,20 @@ function parse_state_json(
                         ))
             state.history.push(rec)
             index += 1
+    let redo_field = unsafe: read(root).get("redo_stack")
+    if redo_field != null:
+        if not unsafe: read(redo_field).is_array():
+            return doc_util.fail[ProjectState]("BOBA_DOCUMENT_TYPE", "state redo_stack must be an array")
+        var redo_index: ptr_uint = 0
+        while redo_index < unsafe: read(redo_field).array_len():
+            let ritem = unsafe: read(redo_field).array_get(redo_index) else:
+                break
+            match unsafe: read(ritem).as_string():
+                Option.some as rparsed:
+                    state.redo_stack.push(string.String.from_str(rparsed.value))
+                Option.none:
+                    return doc_util.fail[ProjectState]("BOBA_DOCUMENT_TYPE", "redo_stack entry must be a string")
+            redo_index += 1
     let current_revision_number = parse_revision_number(state.revision.as_str()) else:
         return history_corrupt[ProjectState]("state revision is malformed")
     if state.history.len() == 0:
@@ -627,6 +691,12 @@ public function load_state(
 public function state_json(state: ProjectState) -> json.JsonValue:
     return state_to_json(state)
 
+public function parse_state_value(
+    root: ptr[json.JsonValue],
+    registry: ptr[schema_mod.SchemaRegistry],
+) -> Result[ProjectState, errors.RuntimeError]:
+    return parse_state_json(root, registry)
+
 
 public function clone_state(
     state: ProjectState,
@@ -688,6 +758,8 @@ function scene_id_of(doc: scene_mod.SceneSpec) -> string.String:
 
 function draft_document_to_json(item: DraftDocument) -> json.JsonValue:
     var obj = json.make_object()
+    if item.is_new:
+        obj.set_bool("is_new", true)
     obj.set_string("path", item.path.as_str())
     obj.set_string("scene_id", item.scene_id.as_str())
     obj.set_string("base_hash", item.base_hash.as_str())
@@ -703,6 +775,8 @@ function draft_document_to_json(item: DraftDocument) -> json.JsonValue:
 
 function draft_resource_to_json(item: DraftResource) -> json.JsonValue:
     var obj = json.make_object()
+    if item.is_new:
+        obj.set_bool("is_new", true)
     obj.set_string("path", item.path.as_str())
     obj.set_string("resource_id", item.resource_id.as_str())
     obj.set_string("base_hash", item.base_hash.as_str())
@@ -720,9 +794,9 @@ function parse_draft_resource(
     obj: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
 ) -> Result[DraftResource, errors.RuntimeError]:
-    let keys = array[str, 9](
+    let keys = array[str, 10](
         "path", "resource_id", "base_hash", "base", "current",
-        "edit_kind", "edit_address", "edit_before", "edit_after",
+        "edit_kind", "edit_address", "edit_before", "edit_after", "is_new",
     )
     match doc_util.check_allowed_keys(obj, keys.as_span(), "draft resource"):
         Option.some as issue:
@@ -731,7 +805,8 @@ function parse_draft_resource(
             pass
     var path = try doc_util.req_string(obj, "path", "draft resource")
     var resource_id = try doc_util.req_string(obj, "resource_id", "draft resource")
-    var base_hash = try doc_util.req_string(obj, "base_hash", "draft resource")
+    var base_hash = try doc_util.opt_string(obj, "base_hash", "")
+    let is_new = try doc_util.opt_bool(obj, "is_new", false)
     let base_ptr = unsafe: read(obj).get_object("base") else:
         path.release()
         resource_id.release()
@@ -779,6 +854,7 @@ function parse_draft_resource(
         edit_address = edit_address,
         edit_before = edit_before,
         edit_after = edit_after,
+        is_new = is_new,
     ))
 
 
@@ -786,9 +862,11 @@ function draft_to_json(item: Draft) -> json.JsonValue:
     var obj = json.make_object()
     obj.set_string("id", item.id.as_str())
     obj.set_string("owner", item.owner.as_str())
+    obj.set_string("mode", item.mode.as_str())
     obj.set_string("base_revision", item.base_revision.as_str())
     obj.set_string("base_schema_fingerprint", item.base_schema_fingerprint.as_str())
     obj.set_string("base_runner_fingerprint", item.base_runner_fingerprint.as_str())
+    obj.set_string("base_scenario_fingerprint", item.base_scenario_fingerprint.as_str())
     obj.set_int("version", item.version)
     var docs = json.make_array()
     var index: ptr_uint = 0
@@ -813,9 +891,9 @@ function parse_draft_document(
     obj: ptr[json.JsonValue],
     registry: ptr[schema_mod.SchemaRegistry],
 ) -> Result[DraftDocument, errors.RuntimeError]:
-    let keys = array[str, 9](
+    let keys = array[str, 10](
         "path", "scene_id", "base_hash", "base", "current",
-        "edit_kind", "edit_address", "edit_before", "edit_after",
+        "edit_kind", "edit_address", "edit_before", "edit_after", "is_new",
     )
     match doc_util.check_allowed_keys(obj, keys.as_span(), "draft document"):
         Option.some as issue:
@@ -824,7 +902,8 @@ function parse_draft_document(
             pass
     var path = try doc_util.req_string(obj, "path", "draft document")
     var scene_id = try doc_util.req_string(obj, "scene_id", "draft document")
-    var base_hash = try doc_util.req_string(obj, "base_hash", "draft document")
+    var base_hash = try doc_util.opt_string(obj, "base_hash", "")
+    let is_new = try doc_util.opt_bool(obj, "is_new", false)
     let base_ptr = unsafe: read(obj).get_object("base") else:
         path.release()
         scene_id.release()
@@ -872,6 +951,7 @@ function parse_draft_document(
         edit_address = edit_address,
         edit_before = edit_before,
         edit_after = edit_after,
+        is_new = is_new,
     ))
 
 
@@ -918,21 +998,27 @@ public function load_drafts(
     while index < unsafe: read(drafts_array).array_len():
         let item = unsafe: read(drafts_array).array_get(index) else:
             break
-        var dkeys = array[str, 8](
-            "id", "owner", "base_revision", "base_schema_fingerprint",
-            "base_runner_fingerprint", "version", "documents", "resources",
+        var dkeys = array[str, 10](
+            "id", "owner", "mode", "base_revision", "base_schema_fingerprint",
+            "base_runner_fingerprint", "base_scenario_fingerprint", "version", "documents", "resources",
         )
         match doc_util.check_allowed_keys(item, dkeys.as_span(), "draft"):
             Option.some as issue:
                 return Result[DraftStore, errors.RuntimeError].failure(error = issue.value)
             Option.none:
                 pass
+        var draft_mode = try doc_util.opt_string(item, "mode", "single")
+        if not draft_mode.as_str().equal("single") and not draft_mode.as_str().equal("multi"):
+            draft_mode.release()
+            return doc_util.fail[DraftStore]("BOBA_DOCUMENT_FIELD", "draft mode must be single or multi")
         var draft = Draft(
             id = try doc_util.req_string(item, "id", "draft"),
             owner = try doc_util.req_string(item, "owner", "draft"),
+            mode = draft_mode,
             base_revision = try doc_util.req_string(item, "base_revision", "draft"),
             base_schema_fingerprint = try doc_util.req_string(item, "base_schema_fingerprint", "draft"),
             base_runner_fingerprint = try doc_util.req_string(item, "base_runner_fingerprint", "draft"),
+            base_scenario_fingerprint = try doc_util.opt_string(item, "base_scenario_fingerprint", ""),
             version = try doc_util.opt_int(item, "version", 0),
             documents = vec.Vec[DraftDocument].create(),
             resources = vec.Vec[DraftResource].create(),

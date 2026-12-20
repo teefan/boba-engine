@@ -7,6 +7,8 @@ import std.string as string
 import boba.dev.authoring as authoring
 import boba.dev.composition_ops as composition_ops
 import boba.dev.discovery as discovery
+import boba.dev.draft_ops as draft_ops
+import boba.dev.journal as journal
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
 import boba.dev.project as project_mod
@@ -14,6 +16,7 @@ import boba.dev.protocol as protocol
 import boba.dev.resource_ops as resource_ops
 import boba.dev.runtime_ops as runtime_ops
 import boba.dev.state as state_mod
+import boba.dev.txn_ops as txn_ops
 import boba.runtime.errors as errors
 import boba.runtime.json as json
 
@@ -84,7 +87,7 @@ function failure_outcome_for_error(
     var revision = peek_revision(ref_of(project))
     defer: revision.release()
     var exit_code = 1
-    if err.code.as_str().equal("BOBA_INTERNAL") or err.code.as_str().equal("BOBA_RECOVERY_CONFLICT") or err.code.as_str().equal("BOBA_HISTORY_CORRUPT"):
+    if err.code.as_str().equal("BOBA_INTERNAL") or err.code.as_str().equal("BOBA_RECOVERY_CONFLICT") or err.code.as_str().equal("BOBA_HISTORY_CORRUPT") or err.code.as_str().equal("BOBA_RECOVERY_REQUIRED"):
         exit_code = 3
     return protocol.failure_from_error(
         meta.request_id.as_str(),
@@ -260,15 +263,29 @@ public function dispatch_request(
         return protocol.failure_response(
             meta.request_id.as_str(), revision.as_str(), false, 0, protocol.diagnostics_one(diag), 1,
         )
+    if op_def.id == "draft.commit" or op_def.id == "history.undo" or op_def.id == "history.redo":
+        return txn_ops.dispatch_managed(ref_of(project), ref_of(meta))
     var lock = io_util.WriterLock(fd = -1, locked = false)
     defer: lock.release()
-    let needs_lock = op_def.needs_lock or state_mod.recovery_pending(project.root.as_str())
-    if needs_lock:
+    if op_def.needs_lock:
         match io_util.acquire_writer_lock(project.root.as_str()):
             Result.success as lock_payload:
                 lock = lock_payload.value
             Result.failure as failure:
                 return protocol.failure_from_error(meta.request_id.as_str(), "", false, 0, failure.error, 2)
+    else:
+        match io_util.acquire_shared_lock(project.root.as_str()):
+            Result.success as lock_payload:
+                lock = lock_payload.value
+            Result.failure as failure:
+                return protocol.failure_from_error(meta.request_id.as_str(), "", false, 0, failure.error, 2)
+        if state_mod.recovery_pending(project.root.as_str()) or journal.journal_pending(project.root.as_str()):
+            lock.release()
+            match io_util.acquire_writer_lock(project.root.as_str()):
+                Result.success as lock_payload:
+                    lock = lock_payload.value
+                Result.failure as failure:
+                    return protocol.failure_from_error(meta.request_id.as_str(), "", false, 0, failure.error, 2)
     let recovered = authoring.recover_if_needed_locked(ref_of(project)) else as failure:
         return failure_outcome_for_error(ref_of(project), ref_of(meta), failure)
     let _ = recovered
@@ -359,6 +376,15 @@ public function dispatch_request(
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_field_set(ref_of(project), ref_of(meta)))
     else if op_def.id == "resource.override.revert":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), resource_ops.handle_resource_override_revert(ref_of(project), ref_of(meta)))
+    else if op_def.id == "draft.batch":
+        outcome = resolve_handler_result(ref_of(project), ref_of(meta), draft_ops.handle_draft_batch(ref_of(project), ref_of(meta)))
+    else if op_def.id == "resource.create" or op_def.id == "resource.duplicate" or
+        op_def.id == "resource.variant.create" or op_def.id == "scene.variant.create" or
+        op_def.id == "scene.override.apply":
+        outcome = resolve_handler_result(
+            ref_of(project), ref_of(meta),
+            draft_ops.handle_multi_single_operation(ref_of(project), ref_of(meta), op_def.id),
+        )
     else if op_def.id == "history.undo":
         outcome = resolve_handler_result(ref_of(project), ref_of(meta), authoring.handle_history_undo(ref_of(project), ref_of(meta)))
     else if op_def.id == "runtime.legal_actions":

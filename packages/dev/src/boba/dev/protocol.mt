@@ -47,8 +47,8 @@ public struct ResponseOutcome:
     exit_code: int
 
 
-public const OPERATION_COUNT: ptr_uint = 34z
-public const OPERATIONS: array[OperationDef, 34] = array[OperationDef, 34](
+public const OPERATION_COUNT: ptr_uint = 41z
+public const OPERATIONS: array[OperationDef, 41] = array[OperationDef, 41](
     OperationDef(
         id = "capabilities", family = "discovery", summary = "List protocol and operation capabilities",
         capability = "observe", input_schema = "{}", output_schema = "{operations,protocols}",
@@ -218,6 +218,41 @@ public const OPERATIONS: array[OperationDef, 34] = array[OperationDef, 34](
         id = "report.get", family = "evidence", summary = "Read a saved scenario report with staleness",
         capability = "observe", input_schema = "{report}", output_schema = "{report,stale}",
         scope = "evidence", needs_lock = false, idempotent = false, reversible = false,
+    ),
+    OperationDef(
+        id = "draft.batch", family = "authoring", summary = "Apply ordered authoring commands atomically to a multi draft",
+        capability = "edit", input_schema = "{operations}", output_schema = "{transaction,mode,draft_version,operations}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "resource.create", family = "authoring", summary = "Create a typed resource definition with explicit id and destination",
+        capability = "edit", input_schema = "{id,type,path,fields?}", output_schema = "{resource,type,path,created}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "resource.duplicate", family = "authoring", summary = "Create an independent copy of a resource's effective values",
+        capability = "edit", input_schema = "{source,id,path}", output_schema = "{resource,source,type,path,created}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "resource.variant.create", family = "authoring", summary = "Create a linked resource variant with explicit overrides",
+        capability = "edit", input_schema = "{id,base,path,fields?}", output_schema = "{resource,base,type,path,created}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.variant.create", family = "authoring", summary = "Create a linked v2 scene variant with valid base and overrides",
+        capability = "edit", input_schema = "{id,base,path,overrides?}", output_schema = "{scene,base,path,created}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "scene.override.apply", family = "authoring", summary = "Promote an explicit override into an upstream layer and remove the source override",
+        capability = "edit", input_schema = "{scene,path?,node,component,field,target_document,value?}", output_schema = "{applied,scene,target_document,destination_assignment}",
+        scope = "draft", needs_lock = true, idempotent = true, reversible = true,
+    ),
+    OperationDef(
+        id = "history.redo", family = "authoring", summary = "Reapply the last undone logical transaction as a new revision",
+        capability = "commit", input_schema = "{expected_revision?}", output_schema = "{redone,redone_revision,revision}",
+        scope = "project", needs_lock = true, idempotent = true, reversible = true,
     ),
 )
 

@@ -345,6 +345,27 @@ public function compute_source_changes(
         let dp = draft.documents.get(index) else:
             break
         let ddoc = unsafe: read(dp)
+        if ddoc.is_new:
+            var create_kind = string.String.create()
+            if ddoc.edit_kind.len > 0:
+                create_kind.append(ddoc.edit_kind.as_str())
+            else:
+                create_kind.append("scene.create")
+            var create_change = SourceChange(
+                document_path = string.String.from_str(ddoc.path.as_str()),
+                scene = string.String.from_str(ddoc.scene_id.as_str()),
+                kind = create_kind,
+                instance_path = vec.Vec[string.String].create(),
+                node = string.String.create(),
+                component = string.String.create(),
+                type_id = string.String.create(),
+                field = string.String.create(),
+                before = json.make_null(),
+                after = composition.scene_document_to_json(ddoc.current_doc),
+            )
+            changes.push(create_change)
+            index += 1
+            continue
         if ddoc.current_doc.format.as_str().equal(composition.SCENE_FORMAT_V2):
             if ddoc.edit_kind.as_str().equal("scene.instance.unpack") or
                 ddoc.edit_kind.as_str().equal("scene.instance.make_unique"):

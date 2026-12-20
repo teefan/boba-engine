@@ -339,6 +339,23 @@ public function compute_resource_source_changes(
         let rp = draft.resources.get(rindex) else:
             break
         let dr = unsafe: read(rp)
+        if dr.is_new:
+            var create_kind = string.String.create()
+            if dr.edit_kind.len > 0:
+                create_kind.append(dr.edit_kind.as_str())
+            else:
+                create_kind.append("resource.create")
+            changes.push(ResourceSourceChange(
+                document_path = string.String.from_str(dr.path.as_str()),
+                resource_id = string.String.from_str(dr.resource_id.as_str()),
+                kind = create_kind,
+                type_id = string.String.from_str(dr.current_doc.type_id.as_str()),
+                field = string.String.create(),
+                before = json.make_null(),
+                after = resource_mod.resource_document_to_json(dr.current_doc),
+            ))
+            rindex += 1
+            continue
         var fi: ptr_uint = 0
         while fi < dr.current_doc.fields.len():
             let cfp = dr.current_doc.fields.get(fi) else:

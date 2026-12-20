@@ -9,8 +9,11 @@ import std.path as path_ops
 import std.string as string
 import std.vec as vec
 
+import boba.dev.candidate as candidate
+import boba.dev.changeset as changeset
 import boba.dev.doc_util as doc_util
 import boba.dev.io_util as io_util
+import boba.dev.journal as journal
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
 import boba.dev.resource_model as resource_model
@@ -345,6 +348,32 @@ function build_draft_evidence(
         Result.failure as failure:
             failure.error.release()
     evidence.set("roots", roots)
+    var scenario_ident = candidate.scenario_identity(ref_of(project))
+    match scenario_ident:
+        Result.success as sp:
+            evidence.set_string("scenario_identity", sp.value.as_str())
+            sp.value.release()
+        Result.failure as sf:
+            sf.error.release()
+            evidence.set_string("scenario_identity", "")
+    var exec_obj = json.make_object()
+    exec_obj.set_string("schema_fingerprint", project.schema_fingerprint.as_str())
+    exec_obj.set_string("runner_fingerprint", project.runner_fingerprint.as_str())
+    evidence.set("executable_identity", exec_obj)
+    var cs = changeset.build_changeset(ref_of(project), draft)
+    match cs:
+        Result.success as cp:
+            var cs_json = changeset.change_entries_to_json(cp.value)
+            var cs_text = json.render_json(cs_json)
+            var cs_hash = io_util.sha256_text(cs_text.as_str())
+            evidence.set_string("changeset_fingerprint", cs_hash.as_str())
+            cs_hash.release()
+            cs_text.release()
+            cs_json.release()
+            changeset.release_change_entries(ref_of(cp.value))
+        Result.failure as cf:
+            cf.error.release()
+            evidence.set_string("changeset_fingerprint", "")
     return evidence
 
 
@@ -429,6 +458,10 @@ public function handle_draft_begin(
             meta.request_id.as_str(), st.revision.as_str(), 0, false,
             "BOBA_STALE_REVISION", "expected revision does not match the committed revision", target.as_span(),
         ))
+    var draft_mode = try doc_util.opt_string(ptr_of(meta.args), "mode", "single")
+    defer: draft_mode.release()
+    if not draft_mode.as_str().equal("single") and not draft_mode.as_str().equal("multi"):
+        return doc_util.fail[protocol.ResponseOutcome]("BOBA_DOCUMENT_FIELD", "draft mode must be single or multi")
     var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: drafts.release()
@@ -460,14 +493,19 @@ public function handle_draft_begin(
         owner_text.append(meta.owner.as_str())
     else:
         owner_text.append("local")
+    var base_scenario_fp = candidate.scenario_identity(ref_of(project)) else as failure:
+        return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     var draft = state_mod.Draft(
         id = string.String.from_str(draft_id.as_str()),
         owner = owner_text,
+        mode = string.String.from_str(draft_mode.as_str()),
         base_revision = string.String.from_str(st.revision.as_str()),
         base_schema_fingerprint = string.String.from_str(project.schema_fingerprint.as_str()),
         base_runner_fingerprint = string.String.from_str(project.runner_fingerprint.as_str()),
+        base_scenario_fingerprint = base_scenario_fp,
         version = 0,
         documents = vec.Vec[state_mod.DraftDocument].create(),
+        resources = vec.Vec[state_mod.DraftResource].create(),
     )
     var draft_ready = false
     defer:
@@ -493,6 +531,7 @@ public function handle_draft_begin(
             edit_address = json.make_null(),
             edit_before = json.make_null(),
             edit_after = json.make_null(),
+            is_new = false,
         ))
         scene_index += 1
     var loaded_resources = resource_model.load_resource_documents_authored(ref_of(project)) else as failure:
@@ -522,12 +561,14 @@ public function handle_draft_begin(
             edit_address = json.make_null(),
             edit_before = json.make_null(),
             edit_after = json.make_null(),
+            is_new = false,
         ))
         resource_index += 1
     let doc_summary = draft_documents_to_json(draft)
     var result = json.make_object()
     result.set_string("transaction", draft.id.as_str())
     result.set_string("owner", draft.owner.as_str())
+    result.set_string("mode", draft.mode.as_str())
     result.set_string("base_revision", draft.base_revision.as_str())
     result.set_string("base_schema_fingerprint", draft.base_schema_fingerprint.as_str())
     result.set_string("base_runner_fingerprint", draft.base_runner_fingerprint.as_str())
@@ -1012,6 +1053,68 @@ function append_json_array(dest: ref[json.JsonValue], source: json.JsonValue) ->
         index += 1
 
 
+function group_source_changes(changes_json: json.JsonValue) -> json.JsonValue:
+    var groups = json.make_array()
+    var index: ptr_uint = 0
+    while index < changes_json.array_len():
+        let cp = changes_json.array_get(index) else:
+            break
+        var path_text = ""
+        match unsafe: read(cp).get_string("path"):
+            Option.some as pv:
+                path_text = pv.value
+            Option.none:
+                pass
+        var found_index: long = -1
+        var gi: ptr_uint = 0
+        while gi < groups.array_len():
+            let gp = groups.array_get(gi) else:
+                break
+            match unsafe: read(gp).get_string("path"):
+                Option.some as gpv:
+                    if gpv.value.equal(path_text):
+                        found_index = long<-gi
+                        break
+                Option.none:
+                    pass
+            gi += 1
+        if found_index < 0:
+            var group = json.make_object()
+            group.set_string("path", path_text)
+            let kind_field = unsafe: read(cp).get("resource")
+            var is_resource = kind_field != null
+            if is_resource:
+                group.set_string("kind", "resource")
+                match unsafe: read(cp).get_string("resource"):
+                    Option.some as rv:
+                        group.set_string("stable_id", rv.value)
+                    Option.none:
+                        pass
+            else:
+                group.set_string("kind", "scene")
+                match unsafe: read(cp).get_string("scene"):
+                    Option.some as sv:
+                        group.set_string("stable_id", sv.value)
+                    Option.none:
+                        pass
+            group.set("changes", json.make_array())
+            groups.push(group)
+            found_index = long<-groups.array_len() - 1
+        let found_gp = groups.array_get(ptr_uint<-found_index) else:
+            break
+        let changes_field = unsafe: read(found_gp).get("changes")
+        if changes_field != null:
+            unsafe: read(changes_field).push(unsafe: read(cp).clone())
+        index += 1
+    return groups
+
+
+function evidence_identity_hash(evidence: json.JsonValue) -> string.String:
+    var rendered = json.render_json(evidence)
+    defer: rendered.release()
+    return io_util.sha256_text(rendered.as_str())
+
+
 public function handle_draft_validate(
     project: ref[project_mod.Project],
     meta: ref[protocol.RequestMeta],
@@ -1071,7 +1174,31 @@ public function handle_draft_validate(
     result.set_int("effective_change_count", long<-effective_json.array_len())
     result.set_int("changed_document_count", long<-combined_changed_document_count(changes, res_changes))
     result.set_int("draft_version", unsafe: read(draft).version)
-    result.set("evidence", build_draft_evidence(ref_of(project), unsafe: read(draft)))
+    result.set("documents", group_source_changes(changes_json))
+    result.set("indirect_effective_changes", effective_json.clone())
+    var evidence_json = build_draft_evidence(ref_of(project), unsafe: read(draft))
+    result.set("evidence", evidence_json.clone())
+    var ev_hash = evidence_identity_hash(evidence_json)
+    result.set_string("evidence_identity", ev_hash.as_str())
+    ev_hash.release()
+    var coverage = json.make_object()
+    coverage.set_int("documents", long<-unsafe: read(draft).documents.len())
+    coverage.set_int("resources", long<-unsafe: read(draft).resources.len())
+    coverage.set_int("changed_documents", long<-combined_changed_document_count(changes, res_changes))
+    var affected_roots = json.make_array()
+    var doc_i: ptr_uint = 0
+    while doc_i < unsafe: read(draft).documents.len():
+        let dp = unsafe: read(draft).documents.get(doc_i) else:
+            break
+        let ddoc = unsafe: read(dp)
+        if is_playable_scene(ref_of(project), ddoc.scene_id.as_str()):
+            affected_roots.push_string(ddoc.scene_id.as_str())
+        doc_i += 1
+    coverage.set("affected_playable_roots", affected_roots.clone())
+    coverage.set("playable_roots", affected_roots.clone())
+    result.set("coverage", coverage)
+    result.set("affected_playable_roots", affected_roots)
+    evidence_json.release()
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft).version, result,
     ))
@@ -1119,6 +1246,9 @@ public function handle_draft_diff(
     result.set("source_changes", changes_json.clone())
     result.set("effective_changes", effective_json.clone())
     result.set_int("effective_change_count", long<-effective_json.array_len())
+    result.set("documents", group_source_changes(changes_json))
+    result.set("indirect_effective_changes", effective_json.clone())
+    result.set_string("mode", unsafe: read(draft).mode.as_str())
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), st.revision.as_str(), true, unsafe: read(draft).version, result,
     ))
@@ -1514,8 +1644,12 @@ public function handle_draft_commit(
             edit_kind = string.String.from_str(rchange.kind.as_str()),
             before_document = before_document_json,
             after_document = after_document_json,
+            txn_id = string.String.create(),
+            redo_of = string.String.create(),
+            changes = json.make_null(),
         )
         st.history.push(rec)
+        clear_redo_stack(ref_of(st))
         st.revision.release()
         st.revision = string.String.from_str(new_revision.as_str())
         st.next_revision += 1ul
@@ -1609,8 +1743,12 @@ public function handle_draft_commit(
         edit_kind = string.String.from_str(change.kind.as_str()),
         before_document = before_document_json,
         after_document = after_document_json,
+        txn_id = string.String.create(),
+        redo_of = string.String.create(),
+        changes = json.make_null(),
     )
     st.history.push(rec)
+    clear_redo_stack(ref_of(st))
     st.revision.release()
     st.revision = string.String.from_str(new_revision.as_str())
     st.next_revision += 1ul
@@ -2086,6 +2224,9 @@ public function handle_history_undo(
                 edit_kind = string.String.from_str(rec.edit_kind.as_str()),
                 before_document = rec.after_document.clone(),
                 after_document = rec.before_document.clone(),
+                txn_id = string.String.create(),
+                redo_of = string.String.create(),
+                changes = json.make_null(),
             )
             st.history.push(res_new_rec)
             st.revision.release()
@@ -2155,6 +2296,9 @@ public function handle_history_undo(
             edit_kind = string.String.from_str(rec.edit_kind.as_str()),
             before_document = rec.after_document.clone(),
             after_document = rec.before_document.clone(),
+            txn_id = string.String.create(),
+            redo_of = string.String.create(),
+            changes = json.make_null(),
         )
         st.history.push(new_rec)
         st.revision.release()
@@ -2243,6 +2387,9 @@ public function handle_history_undo(
         edit_kind = string.String.from_str("property.set"),
         before_document = json.make_null(),
         after_document = json.make_null(),
+        txn_id = string.String.create(),
+        redo_of = string.String.create(),
+        changes = json.make_null(),
     )
     st.history.push(rec_new)
     st.revision.release()
@@ -2270,7 +2417,7 @@ public function handle_history_undo(
     ))
 
 
-public function recover_if_needed_locked(project: ref[project_mod.Project]) -> Result[bool, errors.RuntimeError]:
+function recover_old_if_needed_locked(project: ref[project_mod.Project]) -> Result[bool, errors.RuntimeError]:
     if not state_mod.recovery_pending(project.root.as_str()):
         return Result[bool, errors.RuntimeError].success(value = false)
     var rec_opt = state_mod.load_recovery(project.root.as_str(), ptr_of(project.schema)) else as failure:
@@ -2325,3 +2472,42 @@ public function recover_if_needed_locked(project: ref[project_mod.Project]) -> R
                 let _ = state_mod.clear_recovery(project.root.as_str())
                 return Result[bool, errors.RuntimeError].success(value = true)
             return doc_util.fail[bool]("BOBA_RECOVERY_CONFLICT", "recovery target matches neither old nor new content")
+
+
+function clear_redo_stack(st: ref[state_mod.ProjectState]) -> void:
+    var index: ptr_uint = 0
+    while index < st.redo_stack.len():
+        let rp = st.redo_stack.get(index) else:
+            break
+        unsafe: read(rp).release()
+        index += 1
+    st.redo_stack.clear()
+
+
+public function validate_draft_candidate(
+    project: ref[project_mod.Project],
+    draft: state_mod.Draft,
+) -> Result[DraftValidation, errors.RuntimeError]:
+    return validate_draft(ref_of(project), draft)
+
+
+public function draft_evidence_candidate(
+    project: ref[project_mod.Project],
+    draft: state_mod.Draft,
+) -> json.JsonValue:
+    return build_draft_evidence(ref_of(project), draft)
+
+
+public function recover_if_needed_locked(
+    project: ref[project_mod.Project],
+) -> Result[bool, errors.RuntimeError]:
+    var handled = false
+    let old_handled = recover_old_if_needed_locked(ref_of(project)) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    if old_handled:
+        handled = true
+    let journal_handled = journal.recover_journal_locked(ref_of(project)) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    if journal_handled:
+        handled = true
+    return Result[bool, errors.RuntimeError].success(value = handled)

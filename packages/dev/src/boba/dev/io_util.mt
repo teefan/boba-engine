@@ -18,6 +18,7 @@ const O_CREAT: int = 64
 const O_TRUNC: int = 512
 const O_DIRECTORY: int = 65536
 const MODE_FILE: int = 420
+const LOCK_SH: int = 1
 const LOCK_EX: int = 2
 const LOCK_UN: int = 8
 const READ_CHUNK: ptr_uint = 4096z
@@ -243,3 +244,39 @@ extending WriterLock:
 
 public function process_id() -> int:
     return sys_mod.getpid()
+
+
+public function acquire_shared_lock(project_root: str) -> Result[WriterLock, errors.RuntimeError]:
+    var boba_dir = string.String.create()
+    defer: boba_dir.release()
+    boba_dir.append(project_root)
+    if boba_dir.len() > 0 and boba_dir.as_str().byte_at(boba_dir.len() - 1) != 47:
+        boba_dir.push_byte(47)
+    boba_dir.append(".boba")
+    match fs.create_directories(boba_dir.as_str()):
+        Result.failure as failure:
+            failure.error.release()
+            return Result[WriterLock, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_IO", "cannot create .boba directory"),
+            )
+        Result.success:
+            pass
+    var lock_path = string.String.create()
+    defer: lock_path.release()
+    lock_path.append(boba_dir.as_str())
+    lock_path.push_byte(47)
+    lock_path.append("lock")
+    var storage = arena.create(lock_path.len() + 1)
+    defer: storage.release()
+    let fd = sys_mod.open(storage.to_cstr(lock_path.as_str()), O_RDWR | O_CREAT, MODE_FILE)
+    if fd < 0:
+        return Result[WriterLock, errors.RuntimeError].failure(
+            error = errors.make_runtime_error("BOBA_IO", "cannot open project lock file"),
+        )
+    let locked = sys_mod.flock(fd, LOCK_SH)
+    if locked != 0:
+        let _ = sys_mod.close(fd)
+        return Result[WriterLock, errors.RuntimeError].failure(
+            error = errors.make_runtime_error("BOBA_IO", "cannot acquire shared project lock"),
+        )
+    return Result[WriterLock, errors.RuntimeError].success(value = WriterLock(fd = fd, locked = true))

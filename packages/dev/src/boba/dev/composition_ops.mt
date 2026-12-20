@@ -1500,6 +1500,10 @@ public function handle_scene_override_apply_preview(
     defer: dest_field.release()
     var override_to_remove = json.make_null()
     defer: override_to_remove.release()
+    var destination_assignment = json.make_null()
+    defer: destination_assignment.release()
+    var source_override_to_remove = json.make_null()
+    defer: source_override_to_remove.release()
     let cross_document = not target_document.as_str().equal(scene_id.as_str())
     if cross_document:
         let layer_idx = find_layer_with_owner(record, target_document.as_str())
@@ -1538,6 +1542,8 @@ public function handle_scene_override_apply_preview(
             obj.set("value", composition.field_value_to_json(selected_layer.value))
             override_to_remove.release()
             override_to_remove = obj
+        destination_assignment.release()
+        destination_assignment = override_to_remove.clone()
     else:
         var pi: ptr_uint = 0
         while pi < path.len():
@@ -1566,6 +1572,27 @@ public function handle_scene_override_apply_preview(
                 override_to_remove.release()
                 override_to_remove = obj
             li += 1
+    var src_li: ptr_uint = 0
+    while src_li < record.layers.len():
+        let slp = record.layers.get(src_li) else:
+            break
+        let sl = unsafe: read(slp)
+        if sl.kind.as_str().equal("override") and sl.explicit and
+            sl.owner_document.as_str().equal(scene_id.as_str()) and
+            scene_edits.path_equals(sl.path, path) and
+            sl.node.as_str().equal(node_id.as_str()) and
+            sl.component.as_str().equal(component_id.as_str()) and
+            sl.field.as_str().equal(field_id.as_str()):
+            var sobj = json.make_object()
+            sobj.set_string("owner", sl.owner_document.as_str())
+            sobj.set("path", scene_edits.path_to_json(sl.path))
+            sobj.set_string("node", sl.node.as_str())
+            sobj.set_string("component", sl.component.as_str())
+            sobj.set_string("field", sl.field.as_str())
+            sobj.set("value", composition.field_value_to_json(sl.value))
+            source_override_to_remove.release()
+            source_override_to_remove = sobj
+        src_li += 1
     var computed_preview = compute_value_impact(
         ref_of(project), ptr_of(catalog), target_document.as_str(), dest_path,
         dest_node.as_str(), dest_component.as_str(), dest_field.as_str(), proposed,
@@ -1617,6 +1644,15 @@ public function handle_scene_override_apply_preview(
         cindex += 1
     result.set("dependent_instances", dependent_instances)
     result.set("override_to_remove", override_to_remove.clone())
+    result.set("destination_assignment", destination_assignment.clone())
+    result.set("source_override_to_remove", source_override_to_remove.clone())
+    var compound_preview = json.make_object()
+    compound_preview.set("destination_assignment", destination_assignment.clone())
+    compound_preview.set("source_override_to_remove", source_override_to_remove.clone())
+    compound_preview.set("affected_fields", impact.changed.clone())
+    compound_preview.set("masked_instances", impact.masked.clone())
+    compound_preview.set_bool("predicted_complete", true)
+    result.set("compound_preview", compound_preview)
     return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
         meta.request_id.as_str(), revision.as_str(), is_draft, draft_version, result,
     ))

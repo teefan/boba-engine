@@ -13,3 +13,4 @@ external function close(fd: int) -> int
 external function fsync(fd: int) -> int
 external function flock(fd: int, operation: int) -> int
 external function getpid() -> int
+external function usleep(usec: uint) -> int
