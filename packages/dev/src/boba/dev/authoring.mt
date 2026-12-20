@@ -1680,6 +1680,7 @@ public function handle_draft_commit(
             ))
         defer: before_disk_text.release()
         var current_disk_hash = io_util.sha256_text(before_disk_text.as_str())
+        defer: current_disk_hash.release()
         if not current_disk_hash.as_str().equal(dres.base_hash.as_str()):
             var diag = protocol.diag_with_target("BOBA_CONFLICT", "source resource document changed outside Boba", array[str, 1](dres.path.as_str()).as_span())
             return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
@@ -1800,6 +1801,7 @@ public function handle_draft_commit(
         ))
     defer: before_disk_text.release()
     var current_disk_hash = io_util.sha256_text(before_disk_text.as_str())
+    defer: current_disk_hash.release()
     if not current_disk_hash.as_str().equal(changed_doc.base_hash.as_str()):
         var diag = protocol.diag_with_target("BOBA_CONFLICT", "source document changed outside Boba", array[str, 1](changed_doc.path.as_str()).as_span())
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(

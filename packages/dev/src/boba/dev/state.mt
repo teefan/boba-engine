@@ -1266,7 +1266,7 @@ public function clear_recovery(root: str) -> bool:
         Result.success:
             return true
         Result.failure as failure:
-            failure.release()
+            failure.error.release()
             return false
 
 

@@ -237,7 +237,10 @@ function test_draft_transaction_commit_undo_and_conflict() -> void:
         expect(false, "undo scene unreadable")
         return
     defer: text2.release()
-    expect(text2.as_str().contains_substring("\"hp.current\": 50"))
+    expect(
+        text2.as_str().contains_substring("\"hp.current\": 50") or
+        text2.as_str().contains_substring("\"hp.current\":50")
+    )
     # Competing stale draft cannot overwrite.
     var begin2 = operations.dispatch_request(root.as_str(), "{\"protocol\":\"boba.v1\",\"id\":\"b2\",\"op\":\"draft.begin\",\"transaction\":\"draft-2\",\"expected_revision\":\"r3\"}", false)
     defer: begin2.response.release()
