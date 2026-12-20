@@ -2,6 +2,7 @@
 
 import std.crypto as crypto
 import std.fmt as fmt
+import std.env as env_mod
 import std.fs as fs
 import std.mem.arena as arena
 import std.path as path_ops
@@ -20,6 +21,7 @@ const O_DIRECTORY: int = 65536
 const MODE_FILE: int = 420
 const LOCK_SH: int = 1
 const LOCK_EX: int = 2
+const LOCK_NB: int = 4
 const LOCK_UN: int = 8
 const READ_CHUNK: ptr_uint = 4096z
 
@@ -273,10 +275,26 @@ public function acquire_shared_lock(project_root: str) -> Result[WriterLock, err
         return Result[WriterLock, errors.RuntimeError].failure(
             error = errors.make_runtime_error("BOBA_IO", "cannot open project lock file"),
         )
-    let locked = sys_mod.flock(fd, LOCK_SH)
-    if locked != 0:
-        let _ = sys_mod.close(fd)
-        return Result[WriterLock, errors.RuntimeError].failure(
-            error = errors.make_runtime_error("BOBA_IO", "cannot acquire shared project lock"),
-        )
+    # Test-only deterministic contention probe: attempt the real shared lock
+    # non-blocking first and record whether it would block, then continue
+    # through the normal blocking lock path below.
+    var probe_acquired = false
+    match env_mod.get("BOBA_TEST_SHARED_LOCK_PROBE"):
+        Option.some as probe_path:
+            if probe_path.value.len > 0:
+                let probe_result = sys_mod.flock(fd, LOCK_SH | LOCK_NB)
+                if probe_result == 0:
+                    probe_acquired = true
+                    let _written = write_text_durable(probe_path.value, "acquired\n")
+                else:
+                    let _written_blocked = write_text_durable(probe_path.value, "would_block\n")
+        Option.none:
+            pass
+    if not probe_acquired:
+        let locked = sys_mod.flock(fd, LOCK_SH)
+        if locked != 0:
+            let _ = sys_mod.close(fd)
+            return Result[WriterLock, errors.RuntimeError].failure(
+                error = errors.make_runtime_error("BOBA_IO", "cannot acquire shared project lock"),
+            )
     return Result[WriterLock, errors.RuntimeError].success(value = WriterLock(fd = fd, locked = true))

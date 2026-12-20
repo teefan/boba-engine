@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -60,6 +61,159 @@ def raw_request(project, payload, extra_env=None, read_only=False):
     return subprocess.run(
         cmd, input=json.dumps(payload), text=True, capture_output=True, cwd=str(ROOT), env=env,
     )
+
+
+def spawn_request(project, payload, extra_env=None):
+    """Start a request process without closing a stream that communicate() flushes.
+
+    The request is fed from a rewound temporary file; stdout/stderr stay piped
+    for bounded communicate()/timeout diagnostics on Python 3.12+.
+    """
+    env = ENV.copy()
+    if extra_env:
+        env.update(extra_env)
+    request_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+    try:
+        request_file.write(json.dumps(payload))
+        request_file.flush()
+        request_file.seek(0)
+        return subprocess.Popen(
+            [str(BOBA), "request", "--project", str(project)],
+            stdin=request_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, cwd=str(ROOT), env=env,
+        )
+    finally:
+        request_file.close()
+
+
+def describe_process(proc):
+    if proc is None:
+        return "<none>"
+    return f"pid={proc.pid} returncode={proc.poll()}"
+
+
+def communicate_bounded(proc, timeout, label):
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        partial_out = exc.stdout if exc.stdout is not None else ""
+        partial_err = exc.stderr if exc.stderr is not None else ""
+        raise AssertionError(
+            f"{label} timed out after {timeout}s ({describe_process(proc)}); "
+            f"stdout={partial_out!r} stderr={partial_err!r}"
+        ) from exc
+    return out, err
+
+
+def wait_for_path(path, timeout, message, proc=None):
+    deadline = time.monotonic() + timeout
+    while not path.exists():
+        if proc is not None and proc.poll() is not None:
+            out, err = proc.communicate(timeout=2)
+            raise AssertionError(
+                f"{message}: process exited early rc={proc.returncode} stdout={out!r} stderr={err!r}"
+            )
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{message}: timed out after {timeout}s ({describe_process(proc)})")
+        time.sleep(0.002)
+
+
+def release_barrier(barrier_dir, point):
+    if barrier_dir is not None and point is not None:
+        try:
+            (barrier_dir / f"release-{point}").write_text("go\n")
+        except OSError:
+            pass
+
+
+def terminate_and_reap(procs, grace=2.0):
+    """Terminate, wait bounded grace, kill and reap every still-running child."""
+    for proc in procs:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except ProcessLookupError:
+                pass
+    deadline = time.monotonic() + grace
+    for proc in procs:
+        if proc is not None and proc.poll() is None:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                pass
+    for proc in procs:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+    for proc in procs:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+
+def cleanup_race_processes(procs, barrier_dir=None, point=None, grace=2.0):
+    """Always release the barrier, terminate/reap, kill/reap, then close pipes."""
+    release_barrier(barrier_dir, point)
+    terminate_and_reap(procs, grace=grace)
+    for proc in procs:
+        if proc is None:
+            continue
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+
+def live_processes_matching(fragment):
+    found = []
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if fragment in cmdline:
+            found.append(int(entry.name))
+    return found
+
+
+def capture_reference_content(prefix="m43-reference-"):
+    ws, project = fresh_workshop(prefix)
+    try:
+        draft = prepare_multi_commit(project)
+        proc = raw_request(project, {
+            "protocol": "boba.v1", "id": "reference", "op": "draft.commit",
+            "transaction": draft, "expected_revision": "r1", "expected_draft_version": 1,
+        })
+        require(proc.returncode == 0, f"reference commit failed rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}")
+        response = json.loads(proc.stdout)
+        require(response.get("ok") and response.get("revision") == "r2", f"reference commit response mismatch: {response}")
+        return {
+            str(path.relative_to(project)): path.read_bytes()
+            for path in sorted((project / "content").rglob("*")) if path.is_file()
+        }
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+
+def assert_content_matches(project, expected_content):
+    actual = {
+        str(path.relative_to(project)): path.read_bytes()
+        for path in sorted((project / "content").rglob("*")) if path.is_file()
+    }
+    extra = sorted(set(actual) - set(expected_content))
+    missing = sorted(set(expected_content) - set(actual))
+    require(not extra and not missing, f"authored path set mismatch: extra={extra} missing={missing}")
+    mismatched = [rel for rel in expected_content if actual[rel] != expected_content[rel]]
+    require(not mismatched, f"authored bytes mismatch at {mismatched}")
 
 
 def request(project, op, args=None, extra_env=None, read_only=False, **extra):
@@ -923,79 +1077,148 @@ def assert_new_workshop_state(project):
     require(fields.get("binding.recipe") == {"$asset": "recipe.apprentice"}, f"committed binding wrong: {fields}")
 
 
-def case_reader_race_crash_recovery_and_io_failures():
-    # Reader synchronization barrier: reader must not observe a mixed state.
-    ws, project = fresh_workshop("m43-race-")
+def run_reader_race_once(index, expected_content):
+    ws, project = fresh_workshop(f"m43-race-{index}-")
+    barrier_dir = ws / "barrier"
+    barrier_dir.mkdir()
+    point = "txn_after_publish_0"
+    writer = None
+    reader = None
     try:
         draft = prepare_multi_commit(project)
-        barrier_dir = ws / "barrier"
-        barrier_dir.mkdir()
         payload = {
             "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft,
             "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": "race-commit",
         }
         env = ENV.copy()
-        env["BOBA_TEST_BARRIER_POINT"] = "txn_after_publish_0"
+        env["BOBA_TEST_BARRIER_POINT"] = point
         env["BOBA_TEST_BARRIER_DIR"] = str(barrier_dir)
-        writer = subprocess.Popen(
-            [str(BOBA), "request", "--project", str(project)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, cwd=str(ROOT), env=env,
-        )
-        writer.stdin.write(json.dumps(payload))
-        writer.stdin.close()
-        ready_file = barrier_dir / "ready-txn_after_publish_0"
-        deadline = time.time() + 15
-        while not ready_file.exists():
-            require(time.time() < deadline, "writer did not reach publication barrier")
-            require(writer.poll() is None, "writer exited before barrier")
-            time.sleep(0.002)
+        writer = spawn_request(project, payload, env)
+        wait_for_path(barrier_dir / f"ready-{point}", 15, "writer did not reach publication barrier", writer)
         # Start reader while writer is paused after the first authored replacement.
+        probe_file = barrier_dir / "shared-lock-probe.log"
+        reader_env = ENV.copy()
+        reader_env["BOBA_TEST_SHARED_LOCK_PROBE"] = str(probe_file)
         reader_payload = {
             "protocol": "boba.v1", "id": "reader", "op": "runtime.legal_actions",
             "args": {"scene": "scene.workshop_a"},
         }
-        reader = subprocess.Popen(
-            [str(BOBA), "request", "--project", str(project)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, cwd=str(ROOT), env=ENV,
-        )
-        reader.stdin.write(json.dumps(reader_payload))
-        reader.stdin.close()
-        # Wait until the reader has started and is blocked on the project lock.
-        wait_deadline = time.time() + 5
-        saw_blocked = False
-        while time.time() < wait_deadline:
-            if reader.poll() is not None:
-                break
-            try:
-                wchan = pathlib.Path(f"/proc/{reader.pid}/wchan").read_text().strip()
-                stat_text = pathlib.Path(f"/proc/{reader.pid}/stat").read_text().split()
-                if "flock" in wchan or "lock" in wchan or (len(stat_text) > 2 and stat_text[2] in ("D", "S")):
-                    saw_blocked = True
-                    break
-            except FileNotFoundError:
-                pass
-            time.sleep(0.002)
-        if not saw_blocked:
-            saw_blocked = reader.poll() is None
-        require(saw_blocked and reader.poll() is None, "reader was not blocked by publication lock")
-        require(writer.poll() is None, "writer finished before reader release")
-        # Release the writer barrier.
-        (barrier_dir / "release-txn_after_publish_0").write_text("go\n")
-        wout, werr = writer.communicate(timeout=15)
+        reader = spawn_request(project, reader_payload, reader_env)
+        # Deterministic evidence: the real shared lock path recorded would_block
+        # before continuing into its normal blocking flock.
+        wait_for_path(probe_file, 10, "reader did not probe the shared project lock", reader)
+        probe_text = probe_file.read_text().strip()
+        require(probe_text == "would_block", f"reader shared lock probe expected would_block, got {probe_text!r}")
+        require(reader.poll() is None, f"reader returned before writer release: {describe_process(reader)}")
+        require(writer.poll() is None, f"writer returned before barrier release: {describe_process(writer)}")
+        (barrier_dir / f"release-{point}").write_text("go\n")
+        wout, werr = communicate_bounded(writer, 15, "writer")
         require(writer.returncode == 0, f"writer failed: rc={writer.returncode} out={wout} err={werr}")
-        rout, rerr = reader.communicate(timeout=15)
+        rout, rerr = communicate_bounded(reader, 15, "reader")
         require(reader.returncode == 0, f"reader failed: rc={reader.returncode} out={rout} err={rerr}")
         rdata = json.loads(rout)
         require(rdata.get("ok") and rdata.get("revision") == "r2", f"reader observed wrong revision: {rdata}")
         require("StartCraft" not in rdata["result"]["actions"], f"reader observed mixed/stale actions: {rdata}")
         assert_new_workshop_state(project)
-        print("ok   - reader request blocks at the publication barrier and observes coherent new state")
+        assert_content_matches(project, expected_content)
+        require(not (project / ".boba/txn/manifest.json").exists(), "successful commit left manifest")
+        require(not list(project.rglob("*.tmp.*")), "successful commit left temp files")
     finally:
-        for proc in list(locals().get("writer", []) if isinstance(locals().get("writer"), list) else []):
-            pass
+        cleanup_race_processes([writer, reader], barrier_dir, point)
         shutil.rmtree(ws, ignore_errors=True)
+
+
+def case_reader_race_crash_recovery_and_io_failures():
+    # Reader synchronization barrier: repeat isolated race and verify coherent reads.
+    expected_content = capture_reference_content("m43-race-ref-")
+    for race_index in range(10):
+        run_reader_race_once(race_index, expected_content)
+    print("ok   - reader shared lock would-block probe and coherent r2 read repeated 10 times")
+
+    # Forced timeout and cleanup: a blocked reader triggers bounded timeout, then
+    # barrier release + terminate/kill/reap leaves no children or workspace.
+    ws_t, project_t = fresh_workshop("m43-race-timeout-")
+    barrier_dir_t = ws_t / "barrier"
+    barrier_dir_t.mkdir()
+    point_t = "txn_after_publish_0"
+    writer_t = None
+    reader_t = None
+    try:
+        draft_t = prepare_multi_commit(project_t)
+        payload_t = {
+            "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft_t,
+            "expected_revision": "r1", "expected_draft_version": 1,
+        }
+        env_t = ENV.copy()
+        env_t["BOBA_TEST_BARRIER_POINT"] = point_t
+        env_t["BOBA_TEST_BARRIER_DIR"] = str(barrier_dir_t)
+        writer_t = spawn_request(project_t, payload_t, env_t)
+        wait_for_path(barrier_dir_t / f"ready-{point_t}", 15, "timeout writer did not reach barrier", writer_t)
+        probe_t = barrier_dir_t / "probe.log"
+        reader_env_t = ENV.copy()
+        reader_env_t["BOBA_TEST_SHARED_LOCK_PROBE"] = str(probe_t)
+        reader_t = spawn_request(project_t, {
+            "protocol": "boba.v1", "id": "blocked", "op": "runtime.legal_actions",
+            "args": {"scene": "scene.workshop_a"},
+        }, reader_env_t)
+        wait_for_path(probe_t, 10, "timeout reader did not probe lock", reader_t)
+        require(probe_t.read_text().strip() == "would_block", "timeout reader probe did not record contention")
+        try:
+            reader_t.communicate(timeout=0.2)
+            raise AssertionError("blocked reader unexpectedly completed while writer held barrier")
+        except subprocess.TimeoutExpired:
+            pass
+        require(reader_t.poll() is None and writer_t.poll() is None, "timeout scenario children exited early")
+        cleanup_race_processes([writer_t, reader_t], barrier_dir_t, point_t, grace=1.0)
+        require(writer_t.poll() is not None and reader_t.poll() is not None, "cleanup did not reap race children")
+        leaked = live_processes_matching(str(project_t))
+        require(not leaked, f"forced timeout cleanup leaked children: {leaked}")
+        # Also prove the bounded grace escalation kills a SIGTERM-ignoring child.
+        stubborn = subprocess.Popen(
+            [sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        require(stubborn.poll() is None, "stubborn helper exited early")
+        cleanup_race_processes([stubborn], grace=0.2)
+        require(stubborn.poll() is not None, "cleanup failed to kill stubborn child")
+        require(not pathlib.Path(f"/proc/{stubborn.pid}").exists(), "stubborn child not reaped")
+    finally:
+        cleanup_race_processes([writer_t, reader_t], barrier_dir_t, point_t)
+        shutil.rmtree(ws_t, ignore_errors=True)
+    print("ok   - forced timeout cleanup reaps blocked and SIGTERM-ignoring children without leaks")
+
+    # Interrupted writer: next reader must recover the pending transaction first.
+    ws_i, project_i = fresh_workshop("m43-race-interrupted-")
+    try:
+        draft_i = prepare_multi_commit(project_i)
+        payload_i = {
+            "protocol": "boba.v1", "id": "c", "op": "draft.commit", "transaction": draft_i,
+            "expected_revision": "r1", "expected_draft_version": 1, "idempotency_key": "race-interrupted",
+        }
+        proc_i = raw_request(project_i, payload_i, {"BOBA_TEST_CRASH_POINT": "txn_after_publish_0"})
+        require(proc_i.returncode == 92, f"interrupted writer expected exit 92, got {proc_i.returncode} stderr={proc_i.stderr!r}")
+        require((project_i / ".boba/txn/manifest.json").exists(), "interrupted writer left no manifest")
+        require((project_i / "content/resources/apprentice.resource.json").exists(), "interrupted writer published no file 0")
+        plank_partial = json.loads((project_i / "content/resources/recipe_plank.resource.json").read_text())
+        require(plank_partial["fields"]["recipe.wood_cost"] == 2, "interrupted writer unexpectedly published file 1")
+        probe_i = ws_i / "interrupted-probe.log"
+        rc_i, read_i = request(
+            project_i, "runtime.legal_actions", {"scene": "scene.workshop_a"},
+            extra_env={"BOBA_TEST_SHARED_LOCK_PROBE": str(probe_i)},
+        )
+        require(rc_i == 0 and read_i.get("ok") and read_i.get("revision") == "r2", f"next reader did not recover interrupted writer: {read_i}")
+        require("StartCraft" not in read_i["result"]["actions"], "recovered actions stale")
+        require(probe_i.exists() and probe_i.read_text().strip() in ("acquired", "would_block"), "interrupted reader lock probe missing")
+        require(not (project_i / ".boba/txn/manifest.json").exists(), "next reader did not clear recovered manifest")
+        assert_new_workshop_state(project_i)
+        assert_content_matches(project_i, expected_content)
+        state_i = json.loads((project_i / ".boba/state.json").read_text())
+        require(state_i["revision"] == "r2" and len(state_i["history"]) == 1, f"interrupted recovery state mismatch: {state_i}")
+        drafts_i = json.loads((project_i / ".boba/drafts.json").read_text())
+        require(drafts_i["drafts"] == [], "interrupted recovery kept committed draft")
+    finally:
+        shutil.rmtree(ws_i, ignore_errors=True)
+    print("ok   - next reader recovers interrupted writer before serving coherent state")
 
     # Crash matrix for mixed update/create transaction.
     points = [
