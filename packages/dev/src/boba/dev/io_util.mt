@@ -389,12 +389,9 @@ public function acquire_writer_lock(project_root: str) -> Result[WriterLock, err
     if boba_dir.len() > 0 and boba_dir.as_str().byte_at(boba_dir.len() - 1) != 47:
         boba_dir.push_byte(47)
     boba_dir.append(".boba")
-    match fs.create_directories(boba_dir.as_str()):
+    match create_directories_durable(boba_dir.as_str()):
         Result.failure as failure:
-            failure.error.release()
-            return Result[WriterLock, errors.RuntimeError].failure(
-                error = errors.make_runtime_error("BOBA_IO", "cannot create .boba directory"),
-            )
+            return Result[WriterLock, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
     var lock_path = string.String.create()
@@ -438,12 +435,9 @@ public function acquire_shared_lock(project_root: str) -> Result[WriterLock, err
     if boba_dir.len() > 0 and boba_dir.as_str().byte_at(boba_dir.len() - 1) != 47:
         boba_dir.push_byte(47)
     boba_dir.append(".boba")
-    match fs.create_directories(boba_dir.as_str()):
+    match create_directories_durable(boba_dir.as_str()):
         Result.failure as failure:
-            failure.error.release()
-            return Result[WriterLock, errors.RuntimeError].failure(
-                error = errors.make_runtime_error("BOBA_IO", "cannot create .boba directory"),
-            )
+            return Result[WriterLock, errors.RuntimeError].failure(error = failure.error)
         Result.success:
             pass
     var lock_path = string.String.create()
