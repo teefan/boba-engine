@@ -2285,7 +2285,6 @@ def case_io_fault_injection_and_recovery():
                 f"undo_remove recovered state mismatch: {state}")
         no_journal_leftovers(project_u)
         assert_receipt_saved(project_u, scope)
-        rc, undo_retry = raw_request(project_u, undo_payload), None
         proc_retry = raw_request(project_u, undo_payload)
         require(proc_retry.returncode == 0, f"undo_remove keyed retry failed: rc={proc_retry.returncode} out={proc_retry.stdout!r}")
         retry_data = json.loads(proc_retry.stdout)
@@ -2353,6 +2352,271 @@ def case_io_fault_injection_and_recovery():
         shutil.rmtree(ws_l, ignore_errors=True)
     print("ok   - undo removal, recovery-time faults and legacy publication sync failure recover on retry")
 
+def make_batch_request(draft, key, operations, req_id="batch", expected_revision="r1", expected_draft_version=0):
+    return {
+        "protocol": "boba.v1", "id": req_id, "op": "draft.batch", "transaction": draft,
+        "expected_revision": expected_revision, "expected_draft_version": expected_draft_version,
+        "idempotency_key": key, "args": {"operations": operations},
+    }
+
+
+def read_draft_store_json(project):
+    return json.loads((project / ".boba/drafts.json").read_text())
+
+
+def find_draft_json(project, draft_id):
+    for item in read_draft_store_json(project)["drafts"]:
+        if item["id"] == draft_id:
+            return item
+    return None
+
+
+def batch_replay_scopes(project):
+    return [r["scope"] for r in read_draft_store_json(project).get("replays", [])]
+
+
+def case_draft_batch_retry_atomicity():
+    # Changed batch: crash immediately before atomic draft+replay persistence.
+    ws, project = fresh_workshop("m431-batch-before-persist-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        payload = make_batch_request(draft, "batch-before-key", [rset_op("recipe.plank", "recipe.wood_cost", 4)])
+        before_drafts = (project / ".boba/drafts.json").read_bytes()
+        proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": "draft_batch_before_persist"})
+        require(proc.returncode == 100, f"before-persist crash expected 100, got {proc.returncode} stderr={proc.stderr!r}")
+        require((project / ".boba/drafts.json").read_bytes() == before_drafts, "before-persist crash changed drafts bytes")
+        require(find_draft_json(project, draft)["version"] == 0, "before-persist crash advanced draft version")
+        require(batch_replay_scopes(project) == [], "before-persist crash persisted replay")
+        assert_content_snapshot(project, baseline, "before-persist crash authored files")
+        proc_retry = raw_request(project, payload)
+        require(proc_retry.returncode == 0, f"retry after before-persist crash failed: rc={proc_retry.returncode} out={proc_retry.stdout!r} err={proc_retry.stderr!r}")
+        first = json.loads(proc_retry.stdout)
+        require(first.get("ok") and first["result"]["draft_version"] == 1 and first["result"]["changed"] is True,
+                f"before-persist retry response mismatch: {first}")
+        scope = f"draft.batch|{draft}|batch-before-key"
+        require(batch_replay_scopes(project) == [scope], f"before-persist retry replay ledger mismatch: {batch_replay_scopes(project)}")
+        require(find_draft_json(project, draft)["version"] == 1, "before-persist retry did not persist version 1 once")
+        proc_again = raw_request(project, payload)
+        require(proc_again.returncode == 0, f"second keyed retry failed: rc={proc_again.returncode}")
+        again = json.loads(proc_again.stdout)
+        require(again.get("ok") and again["result"] == first["result"], f"second keyed retry did not replay: {again}")
+        require(find_draft_json(project, draft)["version"] == 1, "second keyed retry incremented draft version")
+        require(len(batch_replay_scopes(project)) == 1, "second keyed retry duplicated replay ledger entry")
+        assert_content_snapshot(project, baseline, "before-persist retry authored files")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Changed batch: crash after durable draft+replay persistence, before response delivery.
+    ws, project = fresh_workshop("m431-batch-after-persist-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        payload = make_batch_request(draft, "batch-after-key", [rset_op("recipe.plank", "recipe.wood_cost", 4)])
+        proc = raw_request(project, payload, {"BOBA_TEST_CRASH_POINT": "draft_batch_after_persist"})
+        require(proc.returncode == 101, f"after-persist crash expected 101, got {proc.returncode} stderr={proc.stderr!r}")
+        require(find_draft_json(project, draft)["version"] == 1, "after-persist crash did not persist draft version")
+        scope = f"draft.batch|{draft}|batch-after-key"
+        require(batch_replay_scopes(project) == [scope], f"after-persist replay missing: {batch_replay_scopes(project)}")
+        require((project / ".boba/idempotency.json").exists() is False, "after-persist crash unexpectedly saved generic idempotency store")
+        assert_content_snapshot(project, baseline, "after-persist crash authored files")
+        proc_retry = raw_request(project, payload)
+        require(proc_retry.returncode == 0, f"retry after after-persist crash failed: rc={proc_retry.returncode} out={proc_retry.stdout!r} err={proc_retry.stderr!r}")
+        retried = json.loads(proc_retry.stdout)
+        require(retried.get("ok") and retried["result"]["draft_version"] == 1 and retried["result"]["changed"] is True,
+                f"after-persist retry response mismatch: {retried}")
+        require(find_draft_json(project, draft)["version"] == 1 and batch_replay_scopes(project) == [scope],
+                "after-persist retry duplicated persistence")
+        assert_content_snapshot(project, baseline, "after-persist retry authored files")
+        # Remove the draft; its accepted replay remains retained in drafts.json.
+        rc, discarded = request(project, "draft.discard", transaction=draft, expected_revision="r1", expected_draft_version=1)
+        require(rc == 0 and discarded.get("ok"), f"discard after keyed batch failed: {discarded}")
+        require(read_draft_store_json(project)["drafts"] == [], "discard kept draft")
+        require(batch_replay_scopes(project) == [scope], "discard erased retained replay ledger")
+        proc_after_remove = raw_request(project, payload)
+        require(proc_after_remove.returncode == 0, f"retry after draft removal failed: rc={proc_after_remove.returncode} out={proc_after_remove.stdout!r}")
+        after_remove = json.loads(proc_after_remove.stdout)
+        require(after_remove.get("ok") and after_remove["result"] == retried["result"],
+                f"retry after draft removal did not replay: {after_remove}")
+        require(read_draft_store_json(project)["drafts"] == [] and batch_replay_scopes(project) == [scope],
+                "retry after draft removal mutated draft/replay store")
+        assert_content_snapshot(project, baseline, "after draft removal replay authored files")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # No-op batches persist replay info without bumping version, before and after crash points.
+    ws, project = fresh_workshop("m431-batch-noop-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        noop_ops = [rset_op("recipe.plank", "recipe.wood_cost", 2)]
+        payload_before = make_batch_request(draft, "noop-before-key", noop_ops)
+        before_drafts = (project / ".boba/drafts.json").read_bytes()
+        proc = raw_request(project, payload_before, {"BOBA_TEST_CRASH_POINT": "draft_batch_before_persist"})
+        require(proc.returncode == 100, f"no-op before-persist crash expected 100, got {proc.returncode}")
+        require((project / ".boba/drafts.json").read_bytes() == before_drafts, "no-op before-persist crash changed drafts")
+        proc_retry = raw_request(project, payload_before)
+        require(proc_retry.returncode == 0, f"no-op before-persist retry failed: {proc_retry.stdout!r}")
+        noop_before_resp = json.loads(proc_retry.stdout)
+        require(noop_before_resp.get("ok") and noop_before_resp["result"]["changed"] is False and noop_before_resp["result"]["draft_version"] == 0,
+                f"no-op retry response mismatch: {noop_before_resp}")
+        require(find_draft_json(project, draft)["version"] == 0, "no-op retry bumped version")
+        require(f"draft.batch|{draft}|noop-before-key" in batch_replay_scopes(project), "no-op replay not persisted")
+        payload_after = make_batch_request(draft, "noop-after-key", noop_ops)
+        proc_after = raw_request(project, payload_after, {"BOBA_TEST_CRASH_POINT": "draft_batch_after_persist"})
+        require(proc_after.returncode == 101, f"no-op after-persist crash expected 101, got {proc_after.returncode}")
+        require(find_draft_json(project, draft)["version"] == 0, "no-op after-persist crash bumped version")
+        require(batch_replay_scopes(project) == [f"draft.batch|{draft}|noop-before-key", f"draft.batch|{draft}|noop-after-key"],
+                f"no-op replay ledger mismatch: {batch_replay_scopes(project)}")
+        proc_after_retry = raw_request(project, payload_after)
+        require(proc_after_retry.returncode == 0, f"no-op after-persist retry failed: {proc_after_retry.stdout!r}")
+        noop_after_resp = json.loads(proc_after_retry.stdout)
+        require(noop_after_resp.get("ok") and noop_after_resp["result"]["changed"] is False and noop_after_resp["result"]["draft_version"] == 0,
+                f"no-op after-persist retry mismatch: {noop_after_resp}")
+        require(len(batch_replay_scopes(project)) == 2, "no-op after-persist retry duplicated replay")
+        assert_content_snapshot(project, baseline, "no-op authored files")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Replay ledger survives later draft edits; different payload under same key conflicts.
+    ws, project = fresh_workshop("m431-batch-later-edit-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        payload = make_batch_request(draft, "later-key", [rset_op("recipe.plank", "recipe.wood_cost", 4)])
+        proc = raw_request(project, payload)
+        require(proc.returncode == 0, "later-edit keyed batch failed")
+        first = json.loads(proc.stdout)
+        require(first.get("ok") and first["result"]["draft_version"] == 1, f"later-edit first response mismatch: {first}")
+        rc, second = batch(project, draft, "r1", 1, [rset_op("recipe.plank", "recipe.duration_ticks", 3)])
+        require(rc == 0 and second.get("ok") and second["draft_version"] == 2, f"later unkeyed edit failed: {second}")
+        # Drop generic idempotency store to prove drafts.json replay ledger is sufficient.
+        idem_path = project / ".boba/idempotency.json"
+        if idem_path.exists():
+            idem_path.unlink()
+        assert_content_snapshot(project, baseline, "later-edit authored files")
+        proc_replay = raw_request(project, payload)
+        require(proc_replay.returncode == 0, f"later-edit replay failed: {proc_replay.stdout!r}")
+        replayed = json.loads(proc_replay.stdout)
+        require(replayed.get("ok") and replayed["result"] == first["result"],
+                f"later-edit replay result mismatch: {replayed}")
+        current = find_draft_json(project, draft)
+        require(current["version"] == 2, f"later-edit replay changed current version: {current['version']}")
+        rc, diff = request(project, "draft.diff", transaction=draft)
+        require(rc == 0 and diff.get("ok") and diff["result"]["change_count"] == 2, f"later-edit replay changed draft: {diff}")
+        conflict_payload = make_batch_request(draft, "later-key", [rset_op("recipe.plank", "recipe.wood_cost", 5)])
+        proc_conflict = raw_request(project, conflict_payload)
+        conflict = json.loads(proc_conflict.stdout)
+        require(proc_conflict.returncode == 1 and code_of(conflict) == "BOBA_IDEMPOTENCY_CONFLICT",
+                f"later-edit same-key different payload not rejected: {conflict}")
+        require(find_draft_json(project, draft)["version"] == 2, "later-edit conflict mutated draft version")
+        assert_content_snapshot(project, baseline, "later-edit conflict authored files")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Storage failures: draft persistence, generic idempotency publish, and post-rename sync.
+    ws, project = fresh_workshop("m431-batch-storage-fail-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        payload = make_batch_request(draft, "storage-draft-key", [rset_op("recipe.plank", "recipe.wood_cost", 4)])
+        before_drafts = (project / ".boba/drafts.json").read_bytes()
+        proc_fail = raw_request(project, payload, {"BOBA_TEST_IO_FAIL_POINT": "draft_batch_save"})
+        fail_resp = json.loads(proc_fail.stdout)
+        require(proc_fail.returncode == 1 and code_of(fail_resp) == "BOBA_IO",
+                f"draft-batch save failure mismatch: rc={proc_fail.returncode} {fail_resp}")
+        require((project / ".boba/drafts.json").read_bytes() == before_drafts, "draft-batch save failure mutated drafts")
+        assert_content_snapshot(project, baseline, "draft-batch save failure files")
+        proc_retry = raw_request(project, payload)
+        require(proc_retry.returncode == 0 and json.loads(proc_retry.stdout).get("ok"), "draft-batch retry after save failure failed")
+        require(find_draft_json(project, draft)["version"] == 1, "draft-batch retry after save failure version mismatch")
+
+        idem_existing = project / ".boba/idempotency.json"
+        if idem_existing.exists():
+            idem_existing.unlink()
+        noop_draft = begin(project, "r1", "multi")["transaction"]
+        noop_payload = make_batch_request(
+            noop_draft, "storage-idem-key", [rset_op("recipe.plank", "recipe.wood_cost", 2)],
+            expected_draft_version=0,
+        )
+        proc_idem_fail = raw_request(project, noop_payload, {"BOBA_TEST_IO_FAIL_POINT": "idempotency_publish"})
+        idem_fail = json.loads(proc_idem_fail.stdout)
+        require(proc_idem_fail.returncode == 1 and not idem_fail.get("ok") and code_of(idem_fail) == "BOBA_IO",
+                f"idempotency publish failure returned success or wrong code: rc={proc_idem_fail.returncode} {idem_fail}")
+        require(find_draft_json(project, noop_draft)["version"] == 0, "idempotency publish failure changed no-op draft version")
+        require(len(batch_replay_scopes(project)) == 2, f"idempotency publish failure lost draft replay: {batch_replay_scopes(project)}")
+        require(not (project / ".boba/idempotency.json").exists(), "idempotency publish failure unexpectedly wrote generic store")
+        assert_content_snapshot(project, baseline, "idempotency publish failure files")
+        proc_idem_retry = raw_request(project, noop_payload)
+        require(proc_idem_retry.returncode == 0, f"retry after idempotency publish failure failed: {proc_idem_retry.stdout!r}")
+        idem_retry = json.loads(proc_idem_retry.stdout)
+        require(idem_retry.get("ok") and idem_retry["result"]["changed"] is False and idem_retry["result"]["draft_version"] == 0,
+                f"retry after idempotency failure mismatch: {idem_retry}")
+        require(find_draft_json(project, noop_draft)["version"] == 0 and len(batch_replay_scopes(project)) == 2,
+                "retry after idempotency failure duplicated mutation/replay")
+        require((project / ".boba/idempotency.json").exists(), "successful retry did not persist generic idempotency store")
+
+        # Post-rename directory-sync failure at drafts.json: operation reports failure,
+        # durable draft/replay survives, identical retry replays without double bump.
+        sync_payload = make_batch_request(draft, "storage-sync-key", [rset_op("recipe.plank", "recipe.wood_cost", 5)], expected_draft_version=1)
+        proc_sync = raw_request(project, sync_payload, {"BOBA_TEST_IO_FAIL_POINT": "draft_sync"})
+        sync_resp = json.loads(proc_sync.stdout)
+        require(proc_sync.returncode == 1 and not sync_resp.get("ok") and code_of(sync_resp) == "BOBA_IO",
+                f"draft sync failure reported success/wrong code: rc={proc_sync.returncode} {sync_resp}")
+        require(find_draft_json(project, draft)["version"] == 2, "draft sync failure did not leave durable renamed draft")
+        require("draft.batch|" + draft + "|storage-sync-key" in batch_replay_scopes(project),
+                "draft sync failure lost replay info")
+        proc_sync_retry = raw_request(project, sync_payload)
+        require(proc_sync_retry.returncode == 0, f"retry after draft sync failure failed: {proc_sync_retry.stdout!r}")
+        sync_retry = json.loads(proc_sync_retry.stdout)
+        require(sync_retry.get("ok") and sync_retry["result"]["draft_version"] == 2,
+                f"retry after draft sync failure mismatch: {sync_retry}")
+        require(find_draft_json(project, draft)["version"] == 2, "retry after draft sync failure incremented version again")
+        assert_content_snapshot(project, baseline, "draft sync failure authored files")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+
+    # Concurrent duplicate keyed requests apply once (create is not reapplied).
+    ws, project = fresh_workshop("m431-batch-concurrent-")
+    try:
+        baseline = content_snapshot(project)
+        draft = begin(project, "r1", "multi")["transaction"]
+        ops = [{
+            "op": "resource.create",
+            "args": {
+                "id": "recipe.concurrent", "type": "workshop.recipe_definition",
+                "path": "content/resources/concurrent.resource.json",
+                "fields": {"recipe.wood_cost": 2, "recipe.duration_ticks": 1, "recipe.output_planks": 1},
+            },
+        }]
+        payload = make_batch_request(draft, "concurrent-key", ops, req_id="concurrent")
+        first_proc = spawn_request(project, payload)
+        second_proc = spawn_request(project, payload)
+        out1, err1 = communicate_bounded(first_proc, 15, "concurrent batch 1")
+        out2, err2 = communicate_bounded(second_proc, 15, "concurrent batch 2")
+        require(first_proc.returncode == 0 and second_proc.returncode == 0,
+                f"concurrent duplicate batch exits mismatch: {first_proc.returncode}/{second_proc.returncode} err1={err1!r} err2={err2!r}")
+        data1 = json.loads(out1)
+        data2 = json.loads(out2)
+        require(data1.get("ok") and data2.get("ok"), f"concurrent duplicate batch not both ok: {data1} {data2}")
+        require(data1["result"] == data2["result"], f"concurrent duplicate results differ: {data1} {data2}")
+        require(data1["result"]["draft_version"] == 1 and data1["result"]["changed"] is True,
+                f"concurrent duplicate applied more than once: {data1}")
+        current = find_draft_json(project, draft)
+        require(current["version"] == 1, f"concurrent duplicate draft version mismatch: {current['version']}")
+        new_resources = [r for r in current.get("resources", []) if r.get("resource_id") == "recipe.concurrent"]
+        require(len(new_resources) == 1, f"concurrent duplicate created resource more than once: {new_resources}")
+        require(len(batch_replay_scopes(project)) == 1, "concurrent duplicate duplicated replay ledger")
+        require(not (project / "content/resources/concurrent.resource.json").exists(), "batch wrote authored file before commit")
+        assert_content_snapshot(project, baseline, "concurrent duplicate authored files")
+        rc, committed = request(project, "draft.commit", transaction=draft, expected_revision="r1", expected_draft_version=1)
+        require(rc == 0 and committed.get("ok") and committed["revision"] == "r2", f"concurrent batch commit failed: {committed}")
+        require((project / "content/resources/concurrent.resource.json").exists(), "commit did not create authored file")
+        require(len(history_state(project)["history"]) == 1, "concurrent batch commit history mismatch")
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+    print("ok   - accepted draft batches persist draft+replay atomically, replay across edits/removal, conflict, and apply once concurrently")
+
 def main():
     require(BOBA.exists(), "build/boba is missing; run tools/build.sh")
     case_workshop_atomic_story()
@@ -2364,6 +2628,7 @@ def main():
     case_mixed_history_chronology_and_legacy()
     case_journal_preflight_before_recovery_writes()
     case_io_fault_injection_and_recovery()
+    case_draft_batch_retry_atomicity()
     case_reader_race_crash_recovery_and_io_failures()
     print("m43 transaction cases OK")
     return 0

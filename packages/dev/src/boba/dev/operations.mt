@@ -112,31 +112,11 @@ function resolve_handler_result(
 
 
 function request_payload_hash(meta: ref[protocol.RequestMeta]) -> string.String:
-    var payload = json.make_object()
-    defer: payload.release()
-    payload.set_string("op", meta.op.as_str())
-    payload.set_bool("has_transaction", meta.has_transaction)
-    payload.set_string("transaction", meta.transaction.as_str())
-    payload.set_bool("has_expected_revision", meta.has_expected_revision)
-    payload.set_string("expected_revision", meta.expected_revision.as_str())
-    payload.set_bool("has_expected_draft_version", meta.has_expected_draft_version)
-    payload.set_int("expected_draft_version", meta.expected_draft_version)
-    payload.set_bool("has_owner", meta.has_owner)
-    payload.set_string("owner", meta.owner.as_str())
-    payload.set("args", meta.args.clone())
-    var rendered = json.render_json(payload)
-    defer: rendered.release()
-    return io_util.sha256_text(rendered.as_str())
+    return protocol.request_payload_hash(ref_of(meta))
 
 
 function idempotency_scope(meta: ref[protocol.RequestMeta]) -> string.String:
-    var scope = string.String.create()
-    scope.append(meta.op.as_str())
-    scope.push_byte(124)
-    scope.append(meta.transaction.as_str())
-    scope.push_byte(124)
-    scope.append(meta.idempotency_key.as_str())
-    return scope
+    return protocol.idempotency_scope(ref_of(meta))
 
 
 public function dispatch_request(
@@ -423,7 +403,8 @@ public function dispatch_request(
             ))
             match state_mod.save_idempotency(project.root.as_str(), idem_store):
                 Result.failure as failure:
-                    failure.error.release()
+                    outcome.response.release()
+                    return failure_outcome_for_error(ref_of(project), ref_of(meta), failure.error)
                 Result.success:
                     pass
     return outcome

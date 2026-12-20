@@ -1,5 +1,7 @@
 ## Operation registry and response envelope for the boba.v1 request protocol.
 
+import std.crypto as crypto
+import std.str as text_ops
 import std.string as string
 import std.vec as vec
 
@@ -9,6 +11,34 @@ import boba.runtime.schema as schema_mod
 
 
 public const PROTOCOL_VERSION: str = "boba.v1"
+
+
+public function request_payload_hash(meta: ref[RequestMeta]) -> string.String:
+    var payload = json.make_object()
+    defer: payload.release()
+    payload.set_string("op", meta.op.as_str())
+    payload.set_bool("has_transaction", meta.has_transaction)
+    payload.set_string("transaction", meta.transaction.as_str())
+    payload.set_bool("has_expected_revision", meta.has_expected_revision)
+    payload.set_string("expected_revision", meta.expected_revision.as_str())
+    payload.set_bool("has_expected_draft_version", meta.has_expected_draft_version)
+    payload.set_int("expected_draft_version", meta.expected_draft_version)
+    payload.set_bool("has_owner", meta.has_owner)
+    payload.set_string("owner", meta.owner.as_str())
+    payload.set("args", meta.args.clone())
+    var rendered = json.render_json(payload)
+    defer: rendered.release()
+    return crypto.sha256_to_str(text_ops.as_byte_span(rendered.as_str()))
+
+
+public function idempotency_scope(meta: ref[RequestMeta]) -> string.String:
+    var scope = string.String.create()
+    scope.append(meta.op.as_str())
+    scope.push_byte(124)
+    scope.append(meta.transaction.as_str())
+    scope.push_byte(124)
+    scope.append(meta.idempotency_key.as_str())
+    return scope
 
 
 public struct OperationDef:

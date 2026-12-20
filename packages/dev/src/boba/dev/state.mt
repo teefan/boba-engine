@@ -96,9 +96,16 @@ public struct Draft:
     resources: vec.Vec[DraftResource]
 
 
+public struct DraftReplay:
+    scope: string.String
+    request_hash: string.String
+    response: json.JsonValue
+
+
 public struct DraftStore:
     format: string.String
     drafts: vec.Vec[Draft]
+    replays: vec.Vec[DraftReplay]
 
 
 public struct RecoveryRecord:
@@ -235,11 +242,19 @@ extending Draft:
         this.resources.release()
 
 
+extending DraftReplay:
+    public editable function release() -> void:
+        this.scope.release()
+        this.request_hash.release()
+        this.response.release()
+
+
 extending DraftStore:
     public static function create() -> DraftStore:
         return DraftStore(
             format = string.String.from_str(DRAFTS_FORMAT),
             drafts = vec.Vec[Draft].create(),
+            replays = vec.Vec[DraftReplay].create(),
         )
 
     public editable function release() -> void:
@@ -251,6 +266,13 @@ extending DraftStore:
             unsafe: read(item).release()
             index += 1
         this.drafts.release()
+        index = 0
+        while index < this.replays.len():
+            let item = this.replays.get(index) else:
+                break
+            unsafe: read(item).release()
+            index += 1
+        this.replays.release()
 
     public function find_draft(id: str) -> Option[ptr_uint]:
         var index: ptr_uint = 0
@@ -261,6 +283,16 @@ extending DraftStore:
                 return Option[ptr_uint].some(value = index)
             index += 1
         return Option[ptr_uint].none()
+
+    public function find_replay(scope: str) -> ptr[DraftReplay]?:
+        var index: ptr_uint = 0
+        while index < this.replays.len():
+            let item = this.replays.get(index) else:
+                return null
+            if unsafe: read(item).scope.as_str().equal(scope):
+                return item
+            index += 1
+        return null
 
 
 extending RecoveryRecord:
@@ -714,6 +746,20 @@ public function clone_state(
     return parse_state_json(ptr_of(parsed), registry)
 
 
+function normalize_atomic_result(result: Result[bool, errors.RuntimeError]) -> Result[bool, errors.RuntimeError]:
+    match result:
+        Result.success as payload:
+            return Result[bool, errors.RuntimeError].success(value = payload.value)
+        Result.failure as failure:
+            if failure.error.code.as_str().equal(io_util.ATOMIC_POST_RENAME_CODE):
+                var message = string.String.from_str(failure.error.message.as_str())
+                failure.error.release()
+                return Result[bool, errors.RuntimeError].failure(error = errors.RuntimeError(
+                    code = string.String.from_str("BOBA_IO"), message = message,
+                ))
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
+
+
 public function save_state(root: str, state: ProjectState) -> Result[bool, errors.RuntimeError]:
     let ensure = try ensure_boba_dir(root)
     let _ = ensure
@@ -724,7 +770,7 @@ public function save_state(root: str, state: ProjectState) -> Result[bool, error
     var rendered = json.render_json_pretty(payload)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "state_sync")
+    return normalize_atomic_result(io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "state_sync"))
 
 
 public function clone_scene_document(
@@ -974,7 +1020,7 @@ public function load_drafts(
             message = failure.message,
         ))
     defer: parsed.release()
-    var keys = array[str, 2]("format", "drafts")
+    var keys = array[str, 3]("format", "drafts", "replays")
     match doc_util.check_allowed_keys(ptr_of(parsed), keys.as_span(), "drafts file"):
         Option.some as issue:
             return Result[DraftStore, errors.RuntimeError].failure(error = issue.value)
@@ -1052,6 +1098,28 @@ public function load_drafts(
                 rindex += 1
         store.drafts.push(draft)
         index += 1
+    let replays_field = unsafe: read(ptr_of(parsed)).get("replays")
+    if replays_field != null:
+        if not unsafe: read(replays_field).is_array():
+            return doc_util.fail[DraftStore]("BOBA_DOCUMENT_TYPE", "drafts replays must be an array")
+        var replay_index: ptr_uint = 0
+        while replay_index < unsafe: read(replays_field).array_len():
+            let item = unsafe: read(replays_field).array_get(replay_index) else:
+                break
+            let rkeys = array[str, 3]("scope", "request_hash", "response")
+            match doc_util.check_allowed_keys(item, rkeys.as_span(), "draft replay"):
+                Option.some as issue:
+                    return Result[DraftStore, errors.RuntimeError].failure(error = issue.value)
+                Option.none:
+                    pass
+            let response_ptr = unsafe: read(item).get("response") else:
+                return doc_util.fail[DraftStore]("BOBA_DOCUMENT_FIELD", "draft replay requires response")
+            store.replays.push(DraftReplay(
+                scope = try doc_util.req_string(item, "scope", "draft replay"),
+                request_hash = try doc_util.req_string(item, "request_hash", "draft replay"),
+                response = unsafe: read(response_ptr).clone(),
+            ))
+            replay_index += 1
     completed = true
     return Result[DraftStore, errors.RuntimeError].success(value = store)
 
@@ -1072,10 +1140,24 @@ public function save_drafts(root: str, store: DraftStore) -> Result[bool, errors
         arr.push(draft_to_json(unsafe: read(item)))
         index += 1
     root_obj.set("drafts", arr)
+    if store.replays.len() > 0:
+        var replay_arr = json.make_array()
+        var replay_index: ptr_uint = 0
+        while replay_index < store.replays.len():
+            let item = store.replays.get(replay_index) else:
+                break
+            let replay = unsafe: read(item)
+            var obj = json.make_object()
+            obj.set_string("scope", replay.scope.as_str())
+            obj.set_string("request_hash", replay.request_hash.as_str())
+            obj.set("response", replay.response.clone())
+            replay_arr.push(obj)
+            replay_index += 1
+        root_obj.set("replays", replay_arr)
     var rendered = json.render_json_pretty(root_obj)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "draft_sync")
+    return normalize_atomic_result(io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "draft_sync"))
 
 
 function recovery_to_json(rec: RecoveryRecord) -> json.JsonValue:
@@ -1101,7 +1183,7 @@ public function save_recovery(root: str, rec: RecoveryRecord) -> Result[bool, er
     var rendered = json.render_json_pretty(payload)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "recovery_sync")
+    return normalize_atomic_result(io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "recovery_sync"))
 
 
 public function load_recovery(
@@ -1278,4 +1360,7 @@ public function save_idempotency(root: str, store: IdempotencyStore) -> Result[b
     var rendered = json.render_json_pretty(root_obj)
     defer: rendered.release()
     rendered.push_byte(10)
-    return io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "idempotency_sync")
+    let injected = io_util.fail_if_injected("idempotency_publish", path.as_str()) else as failure:
+        return Result[bool, errors.RuntimeError].failure(error = failure)
+    let _ = injected
+    return normalize_atomic_result(io_util.write_text_atomic_with_sync_point(path.as_str(), rendered.as_str(), "idempotency_sync"))

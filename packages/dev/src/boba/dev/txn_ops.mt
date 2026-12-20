@@ -25,31 +25,11 @@ import boba.runtime.value as value_mod
 
 
 function request_payload_hash(meta: ref[protocol.RequestMeta]) -> string.String:
-    var payload = json.make_object()
-    defer: payload.release()
-    payload.set_string("op", meta.op.as_str())
-    payload.set_bool("has_transaction", meta.has_transaction)
-    payload.set_string("transaction", meta.transaction.as_str())
-    payload.set_bool("has_expected_revision", meta.has_expected_revision)
-    payload.set_string("expected_revision", meta.expected_revision.as_str())
-    payload.set_bool("has_expected_draft_version", meta.has_expected_draft_version)
-    payload.set_int("expected_draft_version", meta.expected_draft_version)
-    payload.set_bool("has_owner", meta.has_owner)
-    payload.set_string("owner", meta.owner.as_str())
-    payload.set("args", meta.args.clone())
-    var rendered = json.render_json(payload)
-    defer: rendered.release()
-    return io_util.sha256_text(rendered.as_str())
+    return protocol.request_payload_hash(ref_of(meta))
 
 
 function idempotency_scope(meta: ref[protocol.RequestMeta]) -> string.String:
-    var scope = string.String.create()
-    scope.append(meta.op.as_str())
-    scope.push_byte(124)
-    scope.append(meta.transaction.as_str())
-    scope.push_byte(124)
-    scope.append(meta.idempotency_key.as_str())
-    return scope
+    return protocol.idempotency_scope(ref_of(meta))
 
 
 function receipt_scope_for(meta: ref[protocol.RequestMeta], snapshot_revision: str) -> string.String:
@@ -149,9 +129,9 @@ function save_dispatch_idempotency(
     project: ref[project_mod.Project],
     meta: ref[protocol.RequestMeta],
     outcome: protocol.ResponseOutcome,
-) -> void:
+) -> Result[bool, errors.RuntimeError]:
     if not meta.has_idempotency or meta.idempotency_key.len == 0:
-        return
+        return Result[bool, errors.RuntimeError].success(value = true)
     var ok = false
     match unsafe: read(ptr_of(outcome.response)).get_bool("ok"):
         Option.some as ok_value:
@@ -159,10 +139,9 @@ function save_dispatch_idempotency(
         Option.none:
             pass
     if not ok:
-        return
+        return Result[bool, errors.RuntimeError].success(value = true)
     var store = state_mod.load_idempotency(project.root.as_str()) else as failure:
-        failure.release()
-        return
+        return Result[bool, errors.RuntimeError].failure(error = failure)
     defer: store.release()
     var scope = idempotency_scope(ref_of(meta))
     defer: scope.release()
@@ -175,9 +154,9 @@ function save_dispatch_idempotency(
     ))
     match state_mod.save_idempotency(project.root.as_str(), store):
         Result.failure as failure:
-            failure.error.release()
+            return Result[bool, errors.RuntimeError].failure(error = failure.error)
         Result.success:
-            pass
+            return Result[bool, errors.RuntimeError].success(value = true)
 
 
 function recover_shared(project: ref[project_mod.Project]) -> Result[io_util.WriterLock, errors.RuntimeError]:
@@ -821,9 +800,12 @@ function dispatch_legacy_commit(
             return outcome.value
         Option.none:
             pass
-    let handled = authoring.handle_draft_commit(ref_of(project), ref_of(meta)) else as failure:
+    var handled = authoring.handle_draft_commit(ref_of(project), ref_of(meta)) else as failure:
         return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
-    save_dispatch_idempotency(ref_of(project), ref_of(meta), handled)
+    let saved_idem = save_dispatch_idempotency(ref_of(project), ref_of(meta), handled) else as failure:
+        handled.response.release()
+        return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
+    let _ = saved_idem
     return handled
 
 
@@ -841,9 +823,12 @@ function dispatch_legacy_undo(
             return outcome.value
         Option.none:
             pass
-    let handled = authoring.handle_history_undo(ref_of(project), ref_of(meta)) else as failure:
+    var handled = authoring.handle_history_undo(ref_of(project), ref_of(meta)) else as failure:
         return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
-    save_dispatch_idempotency(ref_of(project), ref_of(meta), handled)
+    let saved_idem = save_dispatch_idempotency(ref_of(project), ref_of(meta), handled) else as failure:
+        handled.response.release()
+        return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
+    let _ = saved_idem
     return handled
 
 
@@ -1285,7 +1270,10 @@ function dispatch_commit_managed(
     ) else as failure:
         return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
     let _ = published
-    save_dispatch_idempotency(ref_of(project), ref_of(meta), response_outcome)
+    let saved_idem = save_dispatch_idempotency(ref_of(project), ref_of(meta), response_outcome) else as failure:
+        response_outcome.response.release()
+        return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
+    let _ = saved_idem
     return response_outcome
 
 
@@ -1534,7 +1522,10 @@ function dispatch_history_managed(
     ) else as failure:
         return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
     let _ = published
-    save_dispatch_idempotency(ref_of(project), ref_of(meta), response_outcome)
+    let saved_idem = save_dispatch_idempotency(ref_of(project), ref_of(meta), response_outcome) else as failure:
+        response_outcome.response.release()
+        return outcome_error_with_revision(ref_of(project), ref_of(meta), failure)
+    let _ = saved_idem
     return response_outcome
 
 

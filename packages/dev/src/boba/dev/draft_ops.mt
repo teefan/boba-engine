@@ -9,6 +9,7 @@ import std.vec as vec
 import boba.dev.candidate as candidate
 import boba.dev.changeset as changeset
 import boba.dev.doc_util as doc_util
+import boba.dev.io_util as io_util
 import boba.dev.journal as journal
 import boba.dev.project as project_mod
 import boba.dev.protocol as protocol
@@ -38,6 +39,20 @@ function edit_fail_owned[T](code: str, message: string.String) -> Result[T, erro
         code = string.String.from_str(code),
         message = msg,
     ))
+
+
+function replay_outcome(response_value: json.JsonValue, request_id: str) -> protocol.ResponseOutcome:
+    var response = response_value
+    if request_id.len > 0:
+        response.set_string("id", request_id)
+    var ok = false
+    match response.get_bool("ok"):
+        Option.some as ok_value:
+            ok = ok_value.value
+        Option.none:
+            pass
+    let exit_code = if ok: 0 else: 1
+    return protocol.ResponseOutcome(response = response, exit_code = exit_code)
 
 
 function clone_path(path: vec.Vec[string.String]) -> vec.Vec[string.String]:
@@ -1787,6 +1802,33 @@ public function handle_draft_batch(
     var drafts = state_mod.load_drafts(project.root.as_str(), ptr_of(project.schema)) else as failure:
         return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
     defer: drafts.release()
+    var has_batch_key = meta.has_idempotency and meta.idempotency_key.len > 0
+    var replay_scope = string.String.create()
+    defer: replay_scope.release()
+    var replay_request_hash = string.String.create()
+    defer: replay_request_hash.release()
+    if has_batch_key:
+        var computed_scope = protocol.idempotency_scope(ref_of(meta))
+        replay_scope.release()
+        replay_scope = computed_scope
+        var computed_hash = protocol.request_payload_hash(ref_of(meta))
+        replay_request_hash.release()
+        replay_request_hash = computed_hash
+        let replay_ptr = drafts.find_replay(replay_scope.as_str())
+        if replay_ptr != null:
+            if not unsafe: read(replay_ptr).request_hash.as_str().equal(replay_request_hash.as_str()):
+                var diag = protocol.diag_basic(
+                    "BOBA_IDEMPOTENCY_CONFLICT",
+                    "idempotency key reused with a different payload",
+                )
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
+                    meta.request_id.as_str(), st.revision.as_str(), false, 0,
+                    protocol.diagnostics_one(diag), 1,
+                ))
+            let stored = unsafe: read(replay_ptr).response.clone()
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].success(
+                value = replay_outcome(stored, meta.request_id.as_str()),
+            )
     let draft_index = drafts.find_draft(meta.transaction.as_str()) else:
         var diag = protocol.diag_basic("BOBA_UNKNOWN_TRANSACTION", "draft transaction not found")
         return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.failure_response(
@@ -1964,11 +2006,6 @@ public function handle_draft_batch(
     var changed = entries.len() > 0
     if changed:
         unsafe: read(draft_ptr).version += 1
-        match state_mod.save_drafts(project.root.as_str(), drafts):
-            Result.failure as failure:
-                return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure.error)
-            Result.success:
-                pass
     operations_ok = true
     entries_ok = true
     changeset.release_change_entries(ref_of(entries))
@@ -1982,9 +2019,31 @@ public function handle_draft_batch(
     result.set_int("operation_count", long<-op_count)
     result.set("operations", operations_out)
     result.set_int("changed_document_count", changed_docs)
-    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = protocol.success_response(
+    var response_outcome = protocol.success_response(
         meta.request_id.as_str(), st.revision.as_str(), true, new_version, result,
-    ))
+    )
+    var replay_added = false
+    if has_batch_key:
+        drafts.replays.push(state_mod.DraftReplay(
+            scope = string.String.from_str(replay_scope.as_str()),
+            request_hash = string.String.from_str(replay_request_hash.as_str()),
+            response = response_outcome.response.clone(),
+        ))
+        replay_added = true
+    if changed or replay_added:
+        let save_injected = io_util.fail_if_injected("draft_batch_save", meta.transaction.as_str()) else as failure:
+            response_outcome.response.release()
+            return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure)
+        let _ = save_injected
+        journal.test_point("draft_batch_before_persist", 100)
+        match state_mod.save_drafts(project.root.as_str(), drafts):
+            Result.failure as failure:
+                response_outcome.response.release()
+                return Result[protocol.ResponseOutcome, errors.RuntimeError].failure(error = failure.error)
+            Result.success:
+                pass
+        journal.test_point("draft_batch_after_persist", 101)
+    return Result[protocol.ResponseOutcome, errors.RuntimeError].success(value = response_outcome)
 
 
 public function handle_multi_single_operation(
