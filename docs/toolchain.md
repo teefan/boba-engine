@@ -1,6 +1,6 @@
 # Toolchain compatibility
 
-Updated on 2026-12-21 for the 0.41.0 pin (initial record 2026-12-20 for M3.5).
+Updated on 2026-12-21 for the 0.41.0 pin plus the explicit candidate-toolchain path.
 
 | Item | Tested value |
 |---|---|
@@ -12,7 +12,7 @@ Updated on 2026-12-21 for the 0.41.0 pin (initial record 2026-12-20 for M3.5).
 | C compiler | GCC 16.2.1 (`cc (GCC) 16.2.1 20260810`) |
 | Runtime libraries | OpenSSL/libcrypto, zlib, zstd, brotli (system packages) |
 | Memory diagnostics | Valgrind 3.25.1, `mtc test --sanitize` ASan/UBSan/LSan |
-| Compiler inspection surface | `mtc inspect` unavailable in 0.41.0; explicit legacy fixture modes active and reported blocked |
+| Compiler inspection surface | `mtc inspect` unavailable in pinned 0.41.0 (legacy modes explicit); available in the locally built candidate compiler through `BOBA_CANDIDATE_MTC` / `MTC_BIN` override |
 
 `toolchain.env` pins `MT_LANG_VERSION=0.41.0`, `MT_LANG_COMMIT=d5b7b743be3936a4cedad873d2afe397f7a52029`,
 `MT_LANG_TARGET=linux-x86_64`, and exports them with `MTC_BIN`. CI checks out
@@ -28,17 +28,56 @@ at an ancestor). It searches ancestor directories for `std/`, then compiles and
 runs a minimal program importing `std.string` and `std.vec` to verify actual
 standard-library resolution before reporting the resolved `std` root.
 
+## Candidate toolchain path (explicit, opt-in)
+
+The released pin in `toolchain.env` is unchanged (`mtc 0.41.0`,
+`d5b7b743...`).  For coordinated development against the unreleased compiler
+work branch, build the candidate from the Milk Tea checkout with its verified
+seed:
+
+```sh
+cd ../MTLang
+"$(tools/bootstrap.sh --print-stage0)" build projects/mtc -I . --no-cache -o tmp/mtc-inspect-candidate
+```
+
+Then select it explicitly for every Boba call.  The compiler finds its matching
+standard library at the checkout ancestor `MTLang/std`; the integration test
+verifies this with a compiled minimal `std.string`/`std.vec` probe and records
+the binary SHA-256, commit, version, target, and resolved std root in
+`tmp/compiler_inspect_evidence.json`:
+
+```sh
+cd ../BobaEngine
+BOBA_CANDIDATE_MTC="$PWD/../MTLang/tmp/mtc-inspect-candidate" \
+BOBA_CANDIDATE_COMMIT="$(git -C ../MTLang rev-parse HEAD)" \
+python3 tools/compiler_inspect_test.py
+```
+
+The script builds the generic Boba CLI with the candidate, sets `MTC_BIN` to a
+forwarding wrapper that rejects `parse` (and logs compiler subcommands), runs
+live `compiler-inspect` generation on temporary copies of Lantern, Orchard and
+Workshop, compares normalized metadata and byte determinism, builds/runs the
+generated runners, exercises imported-field edit/removal/stale rejection/broken
+source preservation, and verifies no `parse` invocation.  `toolchain.env` is
+never modified by this path; legacy example projects continue to use the
+released pin and `legacy-mtc-parse`.
+
 ## Observed compiler surfaces
 
-- `mtc --help` lists commands including `check`, `build`, `run`, `test`,
-  `format`, `lint`, `parse`, `lower`, `emit-c`, `debug`, `deps`, `lsp`, `dap`.
-  There is no `inspect` command.
-- `mtc inspect PATH --format json` prints the usage block and exits nonzero.
+- Pinned `mtc 0.41.0`: `mtc --help` lists commands including `check`, `build`,
+  `run`, `test`, `format`, `lint`, `parse`, `lower`, `emit-c`, `debug`, `deps`,
+  `lsp`, `dap`; there is no `inspect` command, and `mtc inspect PATH --format
+  json` prints the usage block and exits nonzero.
+- Candidate compiler from the Milk Tea `inspect` work branch: `mtc inspect
+  PATH|PACKAGE --format json` (also `mtc help inspect` and `mtc help --json`)
+  implements `mtc.inspect.v1`; see the Milk Tea `docs/compiler-inspect.md`
+  contract.  It checks without lowering/linking/running user code and emits
+  deterministic declaration/module/type/attribute/doc/range metadata.
 - `mtc check --format json` emits diagnostics (`mtc.check.v1`), not declaration
   metadata/attributes/documentation.
 - `mtc debug PATH` prints human-readable tokens, AST, facts, and diagnostics.
 - `mtc parse PATH` prints AST text including declarations/attributes, but not
-  documentation comments or source spans. It is used only by the explicitly
+  documentation comments or source spans.  It is used only by the explicitly
   enabled `legacy-mtc-parse` fixture mode; see `compiler_integration.md`.
 - `mtc test` discovers `@[test]` functions, supports `--timeout`, `--sanitize`,
   `--jobs`, `--format`, and package resolution.
@@ -62,7 +101,8 @@ portable lock paths, checked-in locks can be reintroduced.
 | Platform | Compiler | Status | Notes |
 |---|---|---|---|
 | Linux x86_64 | 0.41.0 (d5b7b743) | verified | CLI, runtime/dev tests, Lantern/Orchard/Workshop runners, demo transcript, sanitizer and Valgrind checks |
-| Linux x86_64 | 0.41.0 | live inspection blocked | no `mtc inspect`; explicit `legacy-mtc-parse` / `legacy-descriptor` fixture modes documented in `compiler_integration.md` |
+| Linux x86_64 | 0.41.0 (released pin) | live inspection blocked | no `mtc inspect`; explicit `legacy-mtc-parse` / `legacy-descriptor` fixture modes documented in `compiler_integration.md` |
+| Linux x86_64 | candidate (`MTLang` work branch, reports 0.41.0) | live inspection verified | `tools/compiler_inspect_test.py`; binary SHA-256/commit/std recorded in evidence; version provisional |
 | Windows | any | untested | not claimed |
 | wasm/browser | any | untested | not claimed |
 

@@ -56,37 +56,302 @@ public function parse_inspect_wire(text_value: str) -> Result[json.JsonValue, er
             )
         Option.some as parsed:
             let schema_name = parsed.value
-            if not schema_name.starts_with("mtc.inspect.v"):
+            if not schema_name.equal("mtc.inspect.v1"):
                 var message = string.String.create()
                 message.append("unsupported compiler inspection schema '")
                 message.append(schema_name)
-                message.append("' (supported major: 1)")
+                message.append("' (supported: mtc.inspect.v1)")
+                if not schema_name.starts_with("mtc.inspect."):
+                    message.release()
+                    root.release()
+                    return Result[json.JsonValue, errors.RuntimeError].failure(
+                        error = errors.make_runtime_error("BOBA_COMPILER_SCHEMA", "inspection schema must be mtc.inspect.v1"),
+                    )
                 root.release()
                 return Result[json.JsonValue, errors.RuntimeError].failure(error = errors.RuntimeError(
                     code = string.String.from_str("BOBA_COMPILER_SCHEMA_UNSUPPORTED"),
                     message = message,
                 ))
-            let major = schema_name.slice(13, schema_name.len - 13)
-            if not major.equal("1"):
-                var message = string.String.create()
-                message.append("unsupported compiler inspection major version '")
-                message.append(major)
-                message.append("' (supported major: 1)")
-                root.release()
-                return Result[json.JsonValue, errors.RuntimeError].failure(error = errors.RuntimeError(
-                    code = string.String.from_str("BOBA_COMPILER_SCHEMA_UNSUPPORTED"),
-                    message = message,
-                ))
-    let components_opt = unsafe: read(ptr_of(root)).get_array("components")
-    match components_opt:
-        Option.none:
+    match validate_inspect_document(ptr_of(root)):
+        Option.some as issue:
             root.release()
-            return Result[json.JsonValue, errors.RuntimeError].failure(
-                error = errors.make_runtime_error("BOBA_COMPILER_SCHEMA", "inspection output lacks components"),
-            )
-        Option.some:
+            return Result[json.JsonValue, errors.RuntimeError].failure(error = issue.value)
+        Option.none:
             pass
     return Result[json.JsonValue, errors.RuntimeError].success(value = root)
+
+
+function inspect_schema_error(message: str) -> errors.RuntimeError:
+    return errors.make_runtime_error("BOBA_COMPILER_SCHEMA", message)
+
+
+function inspect_owned_failure(message: string.String) -> errors.RuntimeError:
+    return errors.RuntimeError(
+        code = string.String.from_str("BOBA_COMPILER_SCHEMA"),
+        message = message,
+    )
+
+
+function require_inspect_object(value_ptr: ptr[json.JsonValue], label: str) -> Option[errors.RuntimeError]:
+    if not unsafe: read(value_ptr).is_object():
+        var message = string.String.create()
+        message.append(label)
+        message.append(" must be an object")
+        return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+    return Option[errors.RuntimeError].none()
+
+
+function require_inspect_nonempty_string(
+    value_ptr: ptr[json.JsonValue],
+    field: str,
+    label: str,
+) -> Option[errors.RuntimeError]:
+    match unsafe: read(value_ptr).get_string(field):
+        Option.some as text:
+            if text.value.len > 0:
+                return Option[errors.RuntimeError].none()
+        Option.none:
+            pass
+    var message = string.String.create()
+    message.append(label)
+    message.append(" requires non-empty string field '")
+    message.append(field)
+    message.append("'")
+    return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+
+
+function validate_inspect_attributes_owner(
+    owner_ptr: ptr[json.JsonValue],
+    label: str,
+) -> Option[errors.RuntimeError]:
+    let attrs_opt = unsafe: read(owner_ptr).get_array("attributes")
+    match attrs_opt:
+        Option.none:
+            return Option[errors.RuntimeError].some(value = inspect_schema_error(label + " requires attributes array"))
+        Option.some as attrs_ptr:
+            var index: ptr_uint = 0
+            while index < unsafe: read(attrs_ptr.value).array_len():
+                let item = unsafe: read(attrs_ptr.value).array_get(index) else:
+                    break
+                match require_inspect_object(item, label + " attribute"):
+                    Option.some as issue:
+                        return Option[errors.RuntimeError].some(value = issue.value)
+                    Option.none:
+                        pass
+                match require_inspect_nonempty_string(item, "name", label + " attribute"):
+                    Option.some as issue:
+                        return Option[errors.RuntimeError].some(value = issue.value)
+                    Option.none:
+                        pass
+                let args_opt = unsafe: read(item).get_array("arguments")
+                match args_opt:
+                    Option.none:
+                        var message = string.String.create()
+                        message.append(label)
+                        message.append(" attribute requires arguments array")
+                        return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+                    Option.some as args_ptr:
+                        var ai: ptr_uint = 0
+                        while ai < unsafe: read(args_ptr.value).array_len():
+                            let arg = unsafe: read(args_ptr.value).array_get(ai) else:
+                                break
+                            match require_inspect_object(arg, label + " attribute argument"):
+                                Option.some as issue:
+                                    return Option[errors.RuntimeError].some(value = issue.value)
+                                Option.none:
+                                    pass
+                            match require_inspect_nonempty_string(arg, "name", label + " attribute argument"):
+                                Option.some as issue:
+                                    return Option[errors.RuntimeError].some(value = issue.value)
+                                Option.none:
+                                    pass
+                            let value_field = unsafe: read(arg).get("value")
+                            if value_field == null:
+                                var message = string.String.create()
+                                message.append(label)
+                                message.append(" attribute argument lacks value")
+                                return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+                            ai += 1
+                index += 1
+    return Option[errors.RuntimeError].none()
+
+
+function validate_inspect_field(field_ptr: ptr[json.JsonValue], label: str) -> Option[errors.RuntimeError]:
+    match require_inspect_object(field_ptr, label):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    match require_inspect_nonempty_string(field_ptr, "name", label):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    let type_opt = unsafe: read(field_ptr).get_object("type")
+    match type_opt:
+        Option.none:
+            return Option[errors.RuntimeError].some(value = inspect_schema_error(label + " requires type object"))
+        Option.some:
+            pass
+    return validate_inspect_attributes_owner(field_ptr, label)
+
+
+function validate_inspect_declaration(decl_ptr: ptr[json.JsonValue]) -> Option[errors.RuntimeError]:
+    match require_inspect_object(decl_ptr, "declaration"):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    match require_inspect_nonempty_string(decl_ptr, "kind", "declaration"):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    match require_inspect_nonempty_string(decl_ptr, "name", "declaration"):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    let kind = unsafe: read(decl_ptr).get_string("kind") else:
+        return Option[errors.RuntimeError].some(value = inspect_schema_error("declaration kind is not a string"))
+    if not valid_inspect_declaration_kind(kind):
+        var message = string.String.create()
+        message.append("unsupported declaration kind '")
+        message.append(kind)
+        message.append("' in mtc.inspect.v1")
+        return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+    match validate_inspect_attributes_owner(decl_ptr, "declaration '" + kind + "'"):
+        Option.some as issue:
+            return Option[errors.RuntimeError].some(value = issue.value)
+        Option.none:
+            pass
+    if kind.equal("struct") or kind.equal("union"):
+        let fields_opt = unsafe: read(decl_ptr).get_array("fields")
+        match fields_opt:
+            Option.none:
+                return Option[errors.RuntimeError].some(value = inspect_schema_error("struct declaration requires fields array"))
+            Option.some as fields_ptr:
+                var index: ptr_uint = 0
+                while index < unsafe: read(fields_ptr.value).array_len():
+                    let field_ptr = unsafe: read(fields_ptr.value).array_get(index) else:
+                        break
+                    match validate_inspect_field(field_ptr, "struct field"):
+                        Option.some as issue:
+                            return Option[errors.RuntimeError].some(value = issue.value)
+                        Option.none:
+                            pass
+                    index += 1
+    if kind.equal("function"):
+        let params_opt = unsafe: read(decl_ptr).get_array("parameters")
+        match params_opt:
+            Option.none:
+                return Option[errors.RuntimeError].some(value = inspect_schema_error("function declaration requires parameters array"))
+            Option.some:
+                pass
+        let return_opt = unsafe: read(decl_ptr).get_object("return_type")
+        match return_opt:
+            Option.none:
+                return Option[errors.RuntimeError].some(value = inspect_schema_error("function declaration requires return_type object"))
+            Option.some:
+                pass
+    return Option[errors.RuntimeError].none()
+
+
+function valid_inspect_declaration_kind(kind: str) -> bool:
+    return (
+        kind.equal("attribute") or kind.equal("struct") or kind.equal("union")
+        or kind.equal("enum") or kind.equal("flags") or kind.equal("variant")
+        or kind.equal("function") or kind.equal("const") or kind.equal("var")
+        or kind.equal("event") or kind.equal("type_alias") or kind.equal("opaque")
+        or kind.equal("interface") or kind.equal("extending")
+    )
+
+
+function validate_inspect_modules(root: ptr[json.JsonValue]) -> Option[errors.RuntimeError]:
+    let modules_opt = unsafe: read(root).get_array("modules")
+    match modules_opt:
+        Option.none:
+            return Option[errors.RuntimeError].some(value = inspect_schema_error(
+                "inspection output lacks modules array (mtc.inspect.v1 top-level modules)"
+            ))
+        Option.some as modules_ptr:
+            var index: ptr_uint = 0
+            while index < unsafe: read(modules_ptr.value).array_len():
+                let module_ptr = unsafe: read(modules_ptr.value).array_get(index) else:
+                    break
+                match require_inspect_object(module_ptr, "module"):
+                    Option.some as issue:
+                        return Option[errors.RuntimeError].some(value = issue.value)
+                    Option.none:
+                        pass
+                match require_inspect_nonempty_string(module_ptr, "name", "module"):
+                    Option.some as issue:
+                        return Option[errors.RuntimeError].some(value = issue.value)
+                    Option.none:
+                        pass
+                match require_inspect_nonempty_string(module_ptr, "path", "module"):
+                    Option.some as issue:
+                        return Option[errors.RuntimeError].some(value = issue.value)
+                    Option.none:
+                        pass
+                let name = unsafe: read(module_ptr).get_string("name") else:
+                    break
+                var prev: ptr_uint = 0
+                while prev < index:
+                    let prev_ptr = unsafe: read(modules_ptr.value).array_get(prev) else:
+                        break
+                    match unsafe: read(prev_ptr).get_string("name"):
+                        Option.some as prev_name:
+                            if prev_name.value.equal(name):
+                                var message = string.String.create()
+                                message.append("duplicate module '")
+                                message.append(name)
+                                message.append("' in inspection output")
+                                return Option[errors.RuntimeError].some(value = inspect_owned_failure(message))
+                        Option.none:
+                            pass
+                    prev += 1
+                let imports_opt = unsafe: read(module_ptr).get_array("imports")
+                match imports_opt:
+                    Option.none:
+                        return Option[errors.RuntimeError].some(value = inspect_schema_error("module requires imports array"))
+                    Option.some as imports_ptr:
+                        var ii: ptr_uint = 0
+                        while ii < unsafe: read(imports_ptr.value).array_len():
+                            let imp_ptr = unsafe: read(imports_ptr.value).array_get(ii) else:
+                                break
+                            match require_inspect_object(imp_ptr, "module import"):
+                                Option.some as issue:
+                                    return Option[errors.RuntimeError].some(value = issue.value)
+                                Option.none:
+                                    pass
+                            match require_inspect_nonempty_string(imp_ptr, "module", "module import"):
+                                Option.some as issue:
+                                    return Option[errors.RuntimeError].some(value = issue.value)
+                                Option.none:
+                                    pass
+                            ii += 1
+                let decls_opt = unsafe: read(module_ptr).get_array("declarations")
+                match decls_opt:
+                    Option.none:
+                        return Option[errors.RuntimeError].some(value = inspect_schema_error("module requires declarations array"))
+                    Option.some as decls_ptr:
+                        var di: ptr_uint = 0
+                        while di < unsafe: read(decls_ptr.value).array_len():
+                            let decl_ptr = unsafe: read(decls_ptr.value).array_get(di) else:
+                                break
+                            match validate_inspect_declaration(decl_ptr):
+                                Option.some as issue:
+                                    return Option[errors.RuntimeError].some(value = issue.value)
+                                Option.none:
+                                    pass
+                            di += 1
+                index += 1
+    return Option[errors.RuntimeError].none()
+
+
+function validate_inspect_document(root: ptr[json.JsonValue]) -> Option[errors.RuntimeError]:
+    return validate_inspect_modules(root)
 
 
 public function probe_compiler_inspect(analysis_entry_path: str) -> CompilerProbe:
@@ -1441,7 +1706,7 @@ function convert_resource_declarations(
     return Result[json.JsonValue, errors.RuntimeError].success(value = out_resources)
 
 
-public function descriptor_from_declarations(
+function descriptor_from_declarations_core(
     declarations: ptr[json.JsonValue],
     project_id: str,
     inspection_mode: str,
@@ -2133,6 +2398,330 @@ public function descriptor_from_declarations(
     completed = true
     return Result[json.JsonValue, errors.RuntimeError].success(value = root)
 
+
+
+function convert_inspect_attributes(
+    attrs_ptr: ptr[json.JsonValue],
+    label: str,
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    var output = json.make_array()
+    var attached = false
+    defer:
+        if not attached:
+            output.release()
+    var index: ptr_uint = 0
+    while index < unsafe: read(attrs_ptr).array_len():
+        let attr_ptr = unsafe: read(attrs_ptr).array_get(index) else:
+            break
+        if not unsafe: read(attr_ptr).is_object():
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute must be an object")
+        let attr_name = unsafe: read(attr_ptr).get_string("name") else:
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute lacks name")
+        var legacy_attr = json.make_object()
+        var attr_attached = false
+        defer:
+            if not attr_attached:
+                legacy_attr.release()
+        legacy_attr.set_string("name", attr_name)
+        var args_out = json.make_object()
+        var args_attached = false
+        defer:
+            if not args_attached:
+                args_out.release()
+        let args_ptr = unsafe: read(attr_ptr).get_array("arguments") else:
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute lacks arguments array")
+        var ai: ptr_uint = 0
+        while ai < unsafe: read(args_ptr).array_len():
+            let arg_ptr = unsafe: read(args_ptr).array_get(ai) else:
+                break
+            if not unsafe: read(arg_ptr).is_object():
+                return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute argument must be an object")
+            let arg_name = unsafe: read(arg_ptr).get_string("name") else:
+                return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute argument lacks name")
+            let value_ptr = unsafe: read(arg_ptr).get("value") else:
+                return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", label + ": attribute argument lacks value")
+            if args_out.get(arg_name) != null:
+                var message = string.String.create()
+                message.append(label)
+                message.append(": duplicate argument '")
+                message.append(arg_name)
+                message.append("' for attribute '")
+                message.append(attr_name)
+                message.append("'")
+                return Result[json.JsonValue, errors.RuntimeError].failure(error = inspect_owned_failure(message))
+            args_out.set(arg_name, unsafe: read(value_ptr).clone())
+            ai += 1
+        legacy_attr.set("arguments", args_out)
+        args_attached = true
+        output.push(legacy_attr)
+        attr_attached = true
+        index += 1
+    attached = true
+    return Result[json.JsonValue, errors.RuntimeError].success(value = output)
+
+
+function convert_inspect_source(
+    decl_ptr: ptr[json.JsonValue],
+    module_path: str,
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    var output = json.make_object()
+    var attached = false
+    defer:
+        if not attached:
+            output.release()
+    output.set_string("path", module_path)
+    output.set_int("line", 0)
+    output.set_int("column", 0)
+    output.set_int("end_line", 0)
+    output.set_int("end_column", 0)
+    let range_ptr = unsafe: read(decl_ptr).get_object("range") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "declaration lacks source range")
+    let start_ptr = unsafe: read(range_ptr).get_object("start") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range lacks start")
+    let end_ptr = unsafe: read(range_ptr).get_object("end") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range lacks end")
+    let start_line = unsafe: read(start_ptr).get_int("line") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range start lacks line")
+    let start_col = unsafe: read(start_ptr).get_int("column") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range start lacks column")
+    let end_line = unsafe: read(end_ptr).get_int("line") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range end lacks line")
+    let end_col = unsafe: read(end_ptr).get_int("column") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "source range end lacks column")
+    if start_line > 0 and start_col > 0:
+        output.set_int("line", start_line)
+        output.set_int("column", start_col)
+    if end_line > 0 and end_col > 0:
+        output.set_int("end_line", end_line)
+        output.set_int("end_column", end_col)
+    match unsafe: read(decl_ptr).get_string("doc"):
+        Option.some as doc_value:
+            if doc_value.value.len > 0:
+                output.set_string("doc", doc_value.value)
+        Option.none:
+            pass
+    attached = true
+    return Result[json.JsonValue, errors.RuntimeError].success(value = output)
+
+
+function convert_inspect_type_name(
+    type_ptr: ptr[json.JsonValue],
+) -> Result[string.String, errors.RuntimeError]:
+    if not unsafe: read(type_ptr).is_object():
+        return compile_failure[string.String]("BOBA_SCHEMA_FIELD", "field type must be an object")
+    let kind = unsafe: read(type_ptr).get_string("kind") else:
+        return compile_failure[string.String]("BOBA_SCHEMA_FIELD", "field type lacks kind")
+    let name = unsafe: read(type_ptr).get_string("name") else:
+        return compile_failure[string.String]("BOBA_SCHEMA_FIELD", "field type lacks name")
+    if kind.equal("primitive") or kind.equal("str"):
+        return Result[string.String, errors.RuntimeError].success(value = string.String.from_str(name))
+    if kind.equal("named"):
+        if name.equal("String"):
+            return Result[string.String, errors.RuntimeError].success(value = string.String.from_str("string.String"))
+        return Result[string.String, errors.RuntimeError].success(value = string.String.from_str(name))
+    var message = string.String.create()
+    message.append("unsupported field type kind '")
+    message.append(kind)
+    message.append("'")
+    return Result[string.String, errors.RuntimeError].failure(error = errors.RuntimeError(
+        code = string.String.from_str("BOBA_SCHEMA_FIELD"),
+        message = message,
+    ))
+
+
+function convert_inspect_field(
+    field_ptr: ptr[json.JsonValue],
+    module_path: str,
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    if not unsafe: read(field_ptr).is_object():
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "field must be an object")
+    let name = unsafe: read(field_ptr).get_string("name") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "field lacks name")
+    let type_ptr = unsafe: read(field_ptr).get_object("type") else:
+        return compile_failure[json.JsonValue]("BOBA_SCHEMA_FIELD", "field lacks type object")
+    var type_name = try convert_inspect_type_name(type_ptr)
+    defer: type_name.release()
+    let attrs_ptr = unsafe: read(field_ptr).get_array("attributes") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "field lacks attributes array")
+    var attrs = try convert_inspect_attributes(attrs_ptr, "field")
+    defer: attrs.release()
+    var source = try convert_inspect_source(field_ptr, module_path)
+    defer: source.release()
+    var output = json.make_object()
+    output.set_string("name", name)
+    output.set_string("type", type_name.as_str())
+    output.set("attributes", attrs.clone())
+    output.set("source", source.clone())
+    return Result[json.JsonValue, errors.RuntimeError].success(value = output)
+
+
+function legacy_attrs_has(attrs_ptr: ptr[json.JsonValue], attr_name: str) -> bool:
+    var index: ptr_uint = 0
+    while index < unsafe: read(attrs_ptr).array_len():
+        let item = unsafe: read(attrs_ptr).array_get(index) else:
+            break
+        match unsafe: read(item).get_string("name"):
+            Option.some as item_name:
+                if item_name.value.equal(attr_name):
+                    return true
+            Option.none:
+                pass
+        index += 1
+    return false
+
+
+function convert_inspect_struct_decl(
+    decl_ptr: ptr[json.JsonValue],
+    module_path: str,
+    out_components: ptr[json.JsonValue],
+    out_resources: ptr[json.JsonValue],
+) -> Result[bool, errors.RuntimeError]:
+    let name = unsafe: read(decl_ptr).get_string("name") else:
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "struct lacks name")
+    let attrs_ptr = unsafe: read(decl_ptr).get_array("attributes") else:
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "struct lacks attributes array")
+    var attrs = try convert_inspect_attributes(attrs_ptr, "struct")
+    defer: attrs.release()
+    let has_component = legacy_attrs_has(ptr_of(attrs), "boba_component")
+    let has_resource = legacy_attrs_has(ptr_of(attrs), "boba_resource")
+    if has_component and has_resource:
+        return compile_failure[bool](
+            "BOBA_ATTRIBUTE_ARGUMENT",
+            "struct cannot declare both boba_component and boba_resource",
+        )
+    if not has_component and not has_resource:
+        return Result[bool, errors.RuntimeError].success(value = false)
+    let fields_ptr = unsafe: read(decl_ptr).get_array("fields") else:
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "struct lacks fields array")
+    var fields_out = json.make_array()
+    var fields_attached = false
+    defer:
+        if not fields_attached:
+            fields_out.release()
+    var fi: ptr_uint = 0
+    while fi < unsafe: read(fields_ptr).array_len():
+        let field_ptr = unsafe: read(fields_ptr).array_get(fi) else:
+            break
+        let converted_field = try convert_inspect_field(field_ptr, module_path)
+        fields_out.push(converted_field)
+        fi += 1
+    var source = try convert_inspect_source(decl_ptr, module_path)
+    defer: source.release()
+    var decl_obj = json.make_object()
+    var decl_attached = false
+    defer:
+        if not decl_attached:
+            decl_obj.release()
+    decl_obj.set_string("name", name)
+    decl_obj.set("attributes", attrs.clone())
+    decl_obj.set("fields", fields_out)
+    fields_attached = true
+    decl_obj.set("source", source.clone())
+    if has_component:
+        out_components.push(decl_obj)
+    else:
+        out_resources.push(decl_obj)
+    decl_attached = true
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function convert_inspect_function_decl(
+    decl_ptr: ptr[json.JsonValue],
+    module_path: str,
+    out_actions: ptr[json.JsonValue],
+) -> Result[bool, errors.RuntimeError]:
+    let name = unsafe: read(decl_ptr).get_string("name") else:
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "function lacks name")
+    let attrs_ptr = unsafe: read(decl_ptr).get_array("attributes") else:
+        return compile_failure[bool]("BOBA_COMPILER_SCHEMA", "function lacks attributes array")
+    var attrs = try convert_inspect_attributes(attrs_ptr, "function")
+    defer: attrs.release()
+    if not legacy_attrs_has(ptr_of(attrs), "boba_action"):
+        return Result[bool, errors.RuntimeError].success(value = false)
+    var source = try convert_inspect_source(decl_ptr, module_path)
+    defer: source.release()
+    var action = json.make_object()
+    action.set_string("name", name)
+    action.set("attributes", attrs.clone())
+    action.set("source", source.clone())
+    out_actions.push(action)
+    return Result[bool, errors.RuntimeError].success(value = true)
+
+
+function convert_inspect_v1_to_declarations(
+    root_ptr: ptr[json.JsonValue],
+    fallback_path: str,
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    let _ = fallback_path
+    let modules_ptr = unsafe: read(root_ptr).get_array("modules") else:
+        return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "inspection output lacks modules array")
+    var components = json.make_array()
+    var resources = json.make_array()
+    var actions = json.make_array()
+    var completed = false
+    defer:
+        if not completed:
+            components.release()
+            resources.release()
+            actions.release()
+    var mi: ptr_uint = 0
+    while mi < unsafe: read(modules_ptr).array_len():
+        let module_ptr = unsafe: read(modules_ptr).array_get(mi) else:
+            break
+        if not unsafe: read(module_ptr).is_object():
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "module must be an object")
+        let module_path = unsafe: read(module_ptr).get_string("path") else:
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "module lacks path")
+        let decls_ptr = unsafe: read(module_ptr).get_array("declarations") else:
+            return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "module lacks declarations array")
+        var di: ptr_uint = 0
+        while di < unsafe: read(decls_ptr).array_len():
+            let decl_ptr = unsafe: read(decls_ptr).array_get(di) else:
+                break
+            let kind = unsafe: read(decl_ptr).get_string("kind") else:
+                return compile_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "declaration lacks kind")
+            if kind.equal("struct") or kind.equal("union"):
+                let _ = try convert_inspect_struct_decl(
+                    decl_ptr, module_path, ptr_of(components), ptr_of(resources)
+                )
+            else if kind.equal("function"):
+                let _ = try convert_inspect_function_decl(decl_ptr, module_path, ptr_of(actions))
+            di += 1
+        mi += 1
+    var output = json.make_object()
+    output.set("components", components)
+    output.set("resources", resources)
+    output.set("actions", actions)
+    match unsafe: read(root_ptr).get_object("compiler"):
+        Option.some as compiler_ptr:
+            output.set("compiler", unsafe: read(compiler_ptr.value).clone())
+        Option.none:
+            pass
+    completed = true
+    return Result[json.JsonValue, errors.RuntimeError].success(value = output)
+
+
+public function descriptor_from_declarations(
+    declarations: ptr[json.JsonValue],
+    project_id: str,
+    inspection_mode: str,
+    base_descriptor: ptr[json.JsonValue]?,
+    fallback_source_path: str,
+    toolchain_root: str = "",
+) -> Result[json.JsonValue, errors.RuntimeError]:
+    if not unsafe: read(declarations).is_object():
+        return descriptor_failure[json.JsonValue]("BOBA_COMPILER_SCHEMA", "declarations must be an object")
+    match unsafe: read(declarations).get_array("modules"):
+        Option.none:
+            return descriptor_from_declarations_core(
+                declarations, project_id, inspection_mode, base_descriptor, fallback_source_path, toolchain_root
+            )
+        Option.some:
+            var normalized = try convert_inspect_v1_to_declarations(declarations, fallback_source_path)
+            defer: normalized.release()
+            return descriptor_from_declarations_core(
+                ptr_of(normalized), project_id, inspection_mode, base_descriptor, fallback_source_path, toolchain_root
+            )
 
 function module_path_to_relative(module_name: str) -> string.String:
     var result = string.String.create()

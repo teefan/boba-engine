@@ -44,7 +44,7 @@ function write_file(path: str, text_value: str) -> void:
 
 @[test]
 function test_cross_package_project_world_and_snapshot() -> void:
-    var digest = compiler_reader.parse_inspect_wire("{\"schema\":\"mtc.inspect.v1\",\"components\":[]}") else as failure:
+    var digest = compiler_reader.parse_inspect_wire("{\"schema\":\"mtc.inspect.v1\",\"modules\":[]}") else as failure:
         expect(false, failure.message.as_str())
         failure.release()
         return

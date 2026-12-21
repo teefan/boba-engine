@@ -98,17 +98,28 @@ M4.3.1 correctness fixes and verification evidence.
 
 ## Compiler metadata modes
 
-`mtc 0.41.0` has no `mtc inspect` command. Every `boba.project.json` therefore
-declares an explicit `metadata_source`:
+The released pin `mtc 0.41.0` has no `mtc inspect` command; a locally built
+candidate compiler from the Milk Tea work branch adds `mtc inspect` and the
+neutral `mtc.inspect.v1` surface. Every `boba.project.json` declares an
+explicit `metadata_source`:
 
-- `compiler-inspect` — live `mtc.inspect.v1` acquisition/conversion; fails hard
-  if the compiler command or wire format is unavailable (no silent fallback).
+- `compiler-inspect` — live `mtc.inspect.v1` acquisition/conversion (modules,
+  declarations, structured types, validated typed attribute arguments, docs
+  and source ranges); fails hard if the selected compiler command, schema, or
+  metadata is unavailable or malformed (no silent fallback, no `parse` call).
 - `legacy-mtc-parse` — explicit legacy fixture mode using real `mtc parse`
   AST text to discover declarations/attributes/actions and regenerate
-  descriptors/adapters. Reported as `inspection_blocked: true` and
-  `legacy_fixture_mode: true`.
+  descriptors/adapters for the pinned released compiler. Reported as
+  `inspection_blocked: true` and `legacy_fixture_mode: true`.
 - `legacy-descriptor` — explicit checked-in descriptor fixture mode for minimal
   tests; also reported blocked/legacy.
+
+The released toolchain pin in `toolchain.env` is unchanged.  Candidate testing
+uses an explicit opt-in path (`BOBA_CANDIDATE_MTC` / `MTC_BIN` override with
+matching std verified and binary identity recorded); see
+`docs/toolchain.md` and `docs/compiler_integration.md`.  Run
+`python3 tools/compiler_inspect_test.py` with the candidate selected to
+exercise live inspection on Lantern, Orchard and Workshop.
 
 Generated descriptors, adapters, and manifests carry compiler, target,
 metadata source, analysis/descriptor hashes, schema/implementation/runner/
