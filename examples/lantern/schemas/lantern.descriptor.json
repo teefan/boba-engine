@@ -12,10 +12,10 @@
     }
   ],
   "compiler": {
-    "commit": "41d1498b3d67706bd47a5cc1692d0d108e7727cd",
+    "commit": "d5b7b743be3936a4cedad873d2afe397f7a52029",
     "inspection": "legacy-mtc-parse",
     "target": "linux-x86_64",
-    "version": "0.39.1"
+    "version": "0.41.0"
   },
   "components": [
     {

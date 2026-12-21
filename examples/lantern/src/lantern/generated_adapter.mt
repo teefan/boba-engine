@@ -8,14 +8,14 @@ import boba.runtime.world as world_mod
 import lantern.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "c74c2bea47407f095ab72316261a7e23fed35a585564cccb6619340a6d87eadc"
-public const GENERATED_RUNNER_FINGERPRINT: str = "b2fc9828c19be92a90f339b7b8c846e4de7f2b96200b9c8f693b52fbef1715b4"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "8d8bfa195189fae50cb6c7b3af55c4de98c51fc72ca549b938614cea2d6c9c9e"
+public const GENERATED_RUNNER_FINGERPRINT: str = "15f7e113dba07c35322dfc93fa0f85df123e4ae97dde213beaadf37a7415dd91"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "9694bffd9c62d713dc58f053eb27c689f8438ace6b1a630824f45fa9f2f659f5"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/lantern/schema.mt"
 public const GENERATED_ANALYSIS_SHA256: str = "3d2b6367b245f9a1fa25bb76bded3f260b9cc8aaeca5a633db6bf58205bc7f0c"
-public const GENERATED_DESCRIPTOR_SHA256: str = "98db2b6c4afe0fd9d1d5a1ca53cecb07b12cd7f7c202a4902c16ae31c9b64194"
-public const GENERATED_COMPILER_VERSION: str = "0.39.1"
-public const GENERATED_COMPILER_COMMIT: str = "41d1498b3d67706bd47a5cc1692d0d108e7727cd"
+public const GENERATED_DESCRIPTOR_SHA256: str = "aa9416069cdedd3ab2c772eb54a2d56ac6f593f79a97a1fc1e9a624a5ee40e0f"
+public const GENERATED_COMPILER_VERSION: str = "0.41.0"
+public const GENERATED_COMPILER_COMMIT: str = "d5b7b743be3936a4cedad873d2afe397f7a52029"
 public const GENERATED_TARGET: str = "linux-x86_64"
 public const GENERATED_GENERATOR_VERSION: str = "1"
 

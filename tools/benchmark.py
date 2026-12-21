@@ -14,7 +14,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MTC = os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.39.1/bin/mtc"))
+MTC = os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.41.0/bin/mtc"))
 BOBA = ROOT / "build" / "boba"
 PROBE = ROOT / "build" / "runtime-probe"
 LIGHT_SAMPLES = int(os.environ.get("BOBA_BENCH_LIGHT_SAMPLES", "5"))
@@ -180,7 +180,7 @@ def main():
     lines.append(f"- C compiler: `{cc}`")
     lines.append("- Build profile: debug (default), single-threaded, N=1 sequential")
     lines.append(f"- Sample sizes: {samples_note}; reported values are median and worst observed")
-    lines.append("- Metadata mode: explicit `legacy-mtc-parse` fixture mode (live `mtc inspect` is blocked in 0.39.1)\n")
+    lines.append("- Metadata mode: explicit `legacy-mtc-parse` fixture mode (live `mtc inspect` is blocked in 0.41.0)\n")
 
     # CLI cold/warm compile + process invocation.
     out_bin = ROOT / "tmp" / "bench" / "boba-bench"

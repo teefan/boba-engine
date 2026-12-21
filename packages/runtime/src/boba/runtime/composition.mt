@@ -2887,12 +2887,16 @@ public function field_provenance_to_json(record: FieldProvenance) -> json.JsonVa
     obj.set("layers", layers)
     obj.set("masked_assignments", masked)
     if winning_index >= 0:
-        let wp = record.layers.get(ptr_uint<-winning_index) else:
+        let wp = record.layers.get(ptr_uint<-winning_index)
+        if wp != null:
+            let winning = unsafe: read(wp)
+            obj.set("winning_layer", provenance_layer_to_json(winning))
+            obj.set_string("source_document", winning.owner_document.as_str())
+            obj.set_bool("writable", winning.writable)
+        else:
             obj.set_null("winning_layer")
-        let winning = unsafe: read(wp)
-        obj.set("winning_layer", provenance_layer_to_json(winning))
-        obj.set_string("source_document", winning.owner_document.as_str())
-        obj.set_bool("writable", winning.writable)
+            obj.set_string("source_document", "")
+            obj.set_bool("writable", false)
     else:
         obj.set_null("winning_layer")
         obj.set_string("source_document", "")

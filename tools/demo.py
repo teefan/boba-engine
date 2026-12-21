@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BOBA = ROOT / "build" / "boba"
-MTC_BIN = pathlib.Path(os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.39.1/bin/mtc")))
+MTC_BIN = pathlib.Path(os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.41.0/bin/mtc")))
 
 
 def require(cond, message):

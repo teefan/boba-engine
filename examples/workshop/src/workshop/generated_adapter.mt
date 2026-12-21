@@ -8,14 +8,14 @@ import boba.runtime.world as world_mod
 import workshop.schema as game_schema
 
 public const GENERATED_SCHEMA_FINGERPRINT: str = "f700b98423479987985f1e477de4adfb4ca4c0eda74ccac2ad169c74ee46a754"
-public const GENERATED_RUNNER_FINGERPRINT: str = "437b6ac64d5b9a13ced51e87c0c3927b3d70be1997acc32377d75ebe68abc72c"
-public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "8dcae82449b5037a44b7f865d32ca8f31ca14182ef9ab0d5c348285f96ebd67e"
+public const GENERATED_RUNNER_FINGERPRINT: str = "48b4d9c59cc7997d62136639cab17a6a0dd96283cf7a4815cffaa56deddd5912"
+public const GENERATED_IMPLEMENTATION_FINGERPRINT: str = "90d86c3c92b2ad4ae21677f318a3b807a8ccb57447f46ee1a8ce240f0b062dca"
 public const GENERATED_METADATA_SOURCE: str = "legacy-mtc-parse"
 public const GENERATED_ANALYSIS_ENTRY: str = "src/workshop/schema.mt"
 public const GENERATED_ANALYSIS_SHA256: str = "7a106c9e316416dbfde7a65ba6ff76d95ba68c2cb862330dd1cd61b18ebc0d00"
-public const GENERATED_DESCRIPTOR_SHA256: str = "186b61c37ddd0533e11184ad0f30707a754175c0564138bf0ef9d5246ba0b469"
-public const GENERATED_COMPILER_VERSION: str = "0.39.1"
-public const GENERATED_COMPILER_COMMIT: str = "41d1498b3d67706bd47a5cc1692d0d108e7727cd"
+public const GENERATED_DESCRIPTOR_SHA256: str = "ca6a723f3c46bc08dfd18d919a69e9f5025f7da4106d772a7bd9b9088b0190f6"
+public const GENERATED_COMPILER_VERSION: str = "0.41.0"
+public const GENERATED_COMPILER_COMMIT: str = "d5b7b743be3936a4cedad873d2afe397f7a52029"
 public const GENERATED_TARGET: str = "linux-x86_64"
 public const GENERATED_GENERATOR_VERSION: str = "1"
 

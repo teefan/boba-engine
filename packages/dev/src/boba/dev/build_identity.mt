@@ -168,20 +168,38 @@ function parse_package_config(package_root: str) -> Result[PackageConfig, errors
                         Option.some as equals_index:
                             let key_raw = line.slice(0, equals_index.value).trim_ascii_whitespace()
                             let value_raw = line.slice(equals_index.value + 1, line.len - equals_index.value - 1).trim_ascii_whitespace()
-                            var key_text = parse_quoted_or_bare(key_raw) else:
-                                string.String.create()
+                            var key_text = string.String.create()
+                            let key_opt = parse_quoted_or_bare(key_raw)
+                            match key_opt:
+                                Option.some as payload:
+                                    key_text.release()
+                                    key_text = payload.value
+                                Option.none:
+                                    pass
                             defer: key_text.release()
                             if section.as_str().equal("package") and key_text.as_str().equal("source_root"):
-                                var parsed_root = parse_quoted_or_bare(value_raw) else:
-                                    string.String.from_str("src")
+                                var parsed_root = string.String.from_str("src")
+                                let root_opt = parse_quoted_or_bare(value_raw)
+                                match root_opt:
+                                    Option.some as payload:
+                                        parsed_root.release()
+                                        parsed_root = payload.value
+                                    Option.none:
+                                        pass
                                 if parsed_root.len() > 0:
                                     config.source_root.release()
                                     config.source_root = parsed_root
                                 else:
                                     parsed_root.release()
                             else if section.as_str().equal("dependencies"):
-                                var dep_path = parse_dependency_path(value_raw) else:
-                                    string.String.create()
+                                var dep_path = string.String.create()
+                                let dep_opt = parse_dependency_path(value_raw)
+                                match dep_opt:
+                                    Option.some as payload:
+                                        dep_path.release()
+                                        dep_path = payload.value
+                                    Option.none:
+                                        pass
                                 if dep_path.len() > 0:
                                     config.deps.push(DependencyPath(
                                         name = string.String.from_str(key_text.as_str()),

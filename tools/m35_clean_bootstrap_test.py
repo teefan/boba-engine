@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-MTC_BIN = pathlib.Path(os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.39.1/bin/mtc")))
+MTC_BIN = pathlib.Path(os.environ.get("MTC_BIN", os.path.expanduser("~/.local/opt/mtc/0.41.0/bin/mtc")))
 PROJECTS = [
     ("lantern", "build/lantern-runner", "src/lantern/generated_adapter.mt", "scenario.baseline"),
     ("orchard", "build/orchard-runner", "src/orchard/generated_adapter.mt", "scenario.orchard_baseline"),

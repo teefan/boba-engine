@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: teefan/mt-lang
-          ref: 41d1498b3d67706bd47a5cc1692d0d108e7727cd
+          ref: d5b7b743be3936a4cedad873d2afe397f7a52029
           path: mt-lang
       - name: Install native build dependencies
         run: |

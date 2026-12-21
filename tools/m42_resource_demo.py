@@ -31,7 +31,7 @@ def env():
     result["MT_LANG_COMMIT"] = values["MT_LANG_COMMIT"]
     result["MT_LANG_TARGET"] = values["MT_LANG_TARGET"]
     result["MTC_BIN"] = os.environ.get(
-        "MTC_BIN", str(pathlib.Path.home() / ".local/opt/mtc/0.39.1/bin/mtc")
+        "MTC_BIN", str(pathlib.Path.home() / ".local/opt/mtc/0.41.0/bin/mtc")
     )
     return result
 

@@ -3,8 +3,8 @@
 ## Result: live inspection blocked; explicit legacy fixture modes active
 
 The architecture plan proposes `mtc inspect <path> --format json` as the P0
-inspection surface. The tested compiler revision, `mtc 0.39.1` at
-`41d1498b3d67706bd47a5cc1692d0d108e7727cd`, has no `inspect` command. The
+inspection surface. The pinned compiler revision, `mtc 0.41.0` at
+`d5b7b743be3936a4cedad873d2afe397f7a52029`, has no `inspect` command. The
 updated local checkout examined during M3.5 (`mt-lang` `main` at `06083e8e`)
 also has no inspection command.
 
@@ -33,7 +33,7 @@ Every `boba.project.json` must declare `metadata_source`:
 | Mode | Behavior |
 |---|---|
 | `compiler-inspect` | Runs `mtc inspect <analysis_entry> --format json`, accepts only `mtc.inspect.v1`, converts compiler declarations + attributes into `boba.descriptor.v1`, and rejects stale/mismatched descriptors. If `mtc inspect` is unavailable or fails, project load fails with `BOBA_COMPILER_INSPECT_UNAVAILABLE`; there is **no silent fallback**. |
-| `legacy-mtc-parse` | Explicit 0.39.1 fixture compatibility mode. Runs the real `mtc parse` command on the analysis entry and recursively on local imported modules, parses struct/field/type/attribute/action declarations, and builds a descriptor. All emitted metadata is history-independent: current declarations, explicit attributes, documented defaults, and toolchain configuration determine values. A previous descriptor is consulted only for explicit compatibility/migration diagnostics (stable-ID and kind changes), never as a fallback for emitted field/component/source metadata. Documentation comments and precise source positions remain unavailable in `mtc parse` output (source paths with zero spans are emitted). Stale descriptors are rejected with `BOBA_STALE_DESCRIPTOR`; stable-ID changes without migration are rejected with `BOBA_STABLE_ID_CHANGED`. Reported as `inspection_blocked: true`, `legacy_fixture_mode: true`. |
+| `legacy-mtc-parse` | Explicit legacy fixture compatibility mode (verified with pinned `mtc 0.41.0`). Runs the real `mtc parse` command on the analysis entry and recursively on local imported modules, parses struct/field/type/attribute/action declarations, and builds a descriptor. All emitted metadata is history-independent: current declarations, explicit attributes, documented defaults, and toolchain configuration determine values. A previous descriptor is consulted only for explicit compatibility/migration diagnostics (stable-ID and kind changes), never as a fallback for emitted field/component/source metadata. Documentation comments and precise source positions remain unavailable in `mtc parse` output (source paths with zero spans are emitted). Stale descriptors are rejected with `BOBA_STALE_DESCRIPTOR`; stable-ID changes without migration are rejected with `BOBA_STABLE_ID_CHANGED`. Reported as `inspection_blocked: true`, `legacy_fixture_mode: true`. |
 | `legacy-descriptor` | Explicit checked-in descriptor fixture mode for minimal tests. Requires a `fallback-descriptor` descriptor and reports the same legacy/blocked status. |
 
 Discovery (`project.summary`, `project.check`) reports the active mode,
@@ -52,7 +52,7 @@ resolved attributes; Boba interprets Boba-specific attribute names and values.
 ```json
 {
   "schema": "mtc.inspect.v1",
-  "compiler": {"version": "0.39.1", "commit": "...", "target": "linux-x86_64"},
+  "compiler": {"version": "0.41.0", "commit": "...", "target": "linux-x86_64"},
   "components": [
     {
       "name": "Health",

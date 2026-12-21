@@ -344,8 +344,7 @@ function add_scene_edges_for_record(
                 winner = long<-wi
             wi += 1
         if winner >= 0:
-            let wlp = record.layers.get(ptr_uint<-winner) else:
-                let _ = 0
+            let wlp = record.layers.get(ptr_uint<-winner)
             if wlp != null:
                 winning_owner.release()
                 winning_owner = string.String.from_str(unsafe: read(wlp).owner_document.as_str())

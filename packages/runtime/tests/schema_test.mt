@@ -4,7 +4,7 @@ import boba.runtime.value as value
 
 const HEALTH_DESC: str = (
     "{\"format\":\"boba.descriptor.v1\",\"project\":\"lantern\","
-    "\"compiler\":{\"version\":\"0.39.1\",\"commit\":\"abc\",\"target\":\"linux\",\"inspection\":\"fallback-descriptor\"},"
+    "\"compiler\":{\"version\":\"0.41.0\",\"commit\":\"abc\",\"target\":\"linux\",\"inspection\":\"fallback-descriptor\"},"
     "\"generator\":{\"version\":\"1\"},"
     "\"components\":[{\"id\":\"demo.health\",\"name\":\"Health\",\"label\":\"Health\",\"version\":1,"
     "\"fields\":["
@@ -77,7 +77,7 @@ function test_fingerprints_stable() -> void:
     defer: fp2.release()
     expect_eq(fp1.as_str(), fp2.as_str())
     expect_eq(fp1.len(), 64)
-    var rp = schema.runner_fingerprint(registry, "0.39.1", "abc", "linux", "1", "", "legacy-descriptor", "src/health.mt", "deadbeef", "cafebabe")
+    var rp = schema.runner_fingerprint(registry, "0.41.0", "abc", "linux", "1", "", "legacy-descriptor", "src/health.mt", "deadbeef", "cafebabe")
     defer: rp.release()
     expect_eq(rp.len(), 64)
 

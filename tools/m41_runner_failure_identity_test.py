@@ -30,7 +30,7 @@ def toolchain_env():
     env["MT_LANG_TARGET"] = values["MT_LANG_TARGET"]
     env["MTC_BIN"] = os.environ.get(
         "MTC_BIN",
-        str(pathlib.Path.home() / ".local/opt/mtc/0.39.1/bin/mtc"),
+        str(pathlib.Path.home() / ".local/opt/mtc/0.41.0/bin/mtc"),
     )
     return env
 

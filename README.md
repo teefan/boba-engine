@@ -1,7 +1,7 @@
 # Boba Engine
 
 Boba is an independent Milk Tea game engine and authoring kernel built on the
-pinned Milk Tea 0.39.1 toolchain. The repository implements the M0–M3 first
+pinned Milk Tea 0.41.0 toolchain. The repository implements the M0–M3 first
 usable loop, M3.5 foundation hardening, M3.6 correctness closeout, M4.1 scene
 composition and safe overrides, M4.2 typed resources and dependency tracking,
 and M4.3 atomic authoring across scenes and resources: a generic one-shot JSON
@@ -37,7 +37,7 @@ Workshop and Lantern.
 
 Requirements: Linux x86_64, a C compiler (`cc`), Python 3, the pinned Milk
 Tea compiler, and Valgrind for memory diagnostics. `toolchain.env` pins
-`mtc 0.39.1` (`MT_LANG_COMMIT=41d1498b…`, target `linux-x86_64`); override with
+`mtc 0.41.0` (`MT_LANG_COMMIT=d5b7b743…`, target `linux-x86_64`); override with
 `MTC_BIN=/path/to/mtc` if needed.
 
 ```sh
@@ -98,12 +98,12 @@ M4.3.1 correctness fixes and verification evidence.
 
 ## Compiler metadata modes
 
-`mtc 0.39.1` has no `mtc inspect` command. Every `boba.project.json` therefore
+`mtc 0.41.0` has no `mtc inspect` command. Every `boba.project.json` therefore
 declares an explicit `metadata_source`:
 
 - `compiler-inspect` — live `mtc.inspect.v1` acquisition/conversion; fails hard
   if the compiler command or wire format is unavailable (no silent fallback).
-- `legacy-mtc-parse` — explicit 0.39.1 fixture mode using real `mtc parse`
+- `legacy-mtc-parse` — explicit legacy fixture mode using real `mtc parse`
   AST text to discover declarations/attributes/actions and regenerate
   descriptors/adapters. Reported as `inspection_blocked: true` and
   `legacy_fixture_mode: true`.
@@ -131,5 +131,5 @@ resources (tutorial/contract in `docs/transactions.md`, handoff in
 `docs/m43-handoff.md`). Save-game migration (M4.4), presentation, graphical
 editor, binary packing/importers and advanced assets are intentionally
 deferred. Live compiler inspection (`mtc inspect`) remains an unresolved
-external blocker in 0.39.1; all fallback metadata modes are explicit and
+external blocker in 0.41.0; all fallback metadata modes are explicit and
 reported.

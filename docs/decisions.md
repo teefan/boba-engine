@@ -49,7 +49,7 @@
   and 65,536 scene nodes; request envelopes remain capped at 4 MiB.
 - One compiler reader (`compiler_reader.mt`) isolates the proposed
   `mtc.inspect` wire format and rejects unsupported major versions. Because
-  `mtc 0.39.1` has no completed inspection command, M3.5 projects declare an
+  `mtc 0.41.0` has no completed inspection command, M3.5 projects declare an
   explicit `metadata_source` (`compiler-inspect`, `legacy-mtc-parse`, or
   `legacy-descriptor`); examples use `legacy-mtc-parse` fixture discovery and
   report compiler integration blocked. No compiler source changes are made in
@@ -124,7 +124,7 @@
   modules. `boba generate` then produces descriptors/adapters/manifests, and
   game-specific runners build last. Missing generated files are recreated;
   repeated generation is byte-identical.
-- **Portable dependencies instead of absolute lock files.** `mtc 0.39.1`
+- **Portable dependencies instead of absolute lock files.** `mtc 0.41.0`
   renders absolute checkout paths into `package.lock`; checked-in locks broke
   isolated copies and `--locked` loaded foreign absolute roots. Boba ignores
   generated `package.lock` files and resolves relative path dependencies from
@@ -274,7 +274,7 @@
   attributes into descriptor resource types and `kind:"reference"` fields.
 - **Typed references are distinct values.** `FieldKind.reference` carries an
   asset ID string internally and serializes only as `{"$asset": "id"}`; raw
-  strings are rejected. Because Milk Tea 0.39.1 lacks generic asset field
+  strings are rejected. Because Milk Tea 0.41.0 lacks generic asset field
   types, generated adapters expose `string.String` fields/accessors and
   existence/expected-type guarantees are enforced at runtime by catalogs,
   World instantiation, draft edits and runner snapshots (documented honestly).

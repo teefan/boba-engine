@@ -1,6 +1,6 @@
 ## Isolated compiler-inspection reader.
 ##
-## Milk Tea 0.39.1 has no completed `mtc inspect` command. The proposed wire
+## Milk Tea 0.41.0 has no completed `mtc inspect` command. The proposed wire
 ## format is isolated here; when the command is unavailable, the checked-in
 ## descriptor document is used and compiler integration is reported blocked.
 
@@ -16,7 +16,7 @@ import boba.runtime.errors as errors
 import boba.runtime.json as json
 
 
-public const BLOCKED_DETAIL: str = "mtc 0.39.1 has no `mtc inspect` command; compiler metadata inspection is blocked"
+public const BLOCKED_DETAIL: str = "mtc 0.41.0 has no `mtc inspect` command; compiler metadata inspection is blocked"
 
 
 public struct CompilerProbe:

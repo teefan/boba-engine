@@ -10,7 +10,7 @@ import boba.runtime.value as value
 
 const DESCRIPTOR_TEXT: str = (
     "{\"format\":\"boba.descriptor.v1\",\"project\":\"demo\","
-    "\"compiler\":{\"version\":\"0.39.1\",\"commit\":\"abc\",\"target\":\"linux\",\"inspection\":\"fallback-descriptor\"},"
+    "\"compiler\":{\"version\":\"0.41.0\",\"commit\":\"abc\",\"target\":\"linux\",\"inspection\":\"fallback-descriptor\"},"
     "\"generator\":{\"version\":\"1\"},\"components\":[{\"id\":\"demo.health\",\"name\":\"Health\",\"label\":\"Health\","
     "\"fields\":["
     "{\"id\":\"hp.current\",\"name\":\"current\",\"label\":\"Current HP\",\"kind\":\"integer\",\"min\":0,\"max\":100,\"default\":50},"

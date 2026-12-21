@@ -3,11 +3,11 @@
 Measured locally; these are baselines, not CI thresholds. Wall time is `perf_counter` around each process; peak RSS is `/usr/bin/time %M`.
 
 - Host: `Linux 6.18.68-1-MANJARO x86_64`, CPU `Intel(R) Core(TM) i9-9900KF CPU @ 3.60GHz`, memory `32764244 kB`
-- Compiler: `mtc 0.39.1` (pinned in `toolchain.env`; `MTC_BIN` override)
+- Compiler: `mtc 0.39.1` at measurement time for M3.5 (current `toolchain.env` pin: `mtc 0.41.0`; `MTC_BIN` override)
 - C compiler: `cc (GCC) 16.2.1 20260810`
 - Build profile: debug (default), single-threaded, N=1 sequential
 - Sample sizes: light=5, heavy=3; reported values are median and worst observed
-- Metadata mode: explicit `legacy-mtc-parse` fixture mode (live `mtc inspect` is blocked in 0.39.1)
+- Metadata mode: explicit `legacy-mtc-parse` fixture mode (live `mtc inspect` is blocked in both 0.39.1 and 0.41.0)
 
 ## CLI execution
 

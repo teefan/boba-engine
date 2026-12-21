@@ -481,8 +481,7 @@ function apply_resource_override_revert(
                 winner = long<-li
             li += 1
         if winner >= 0:
-            let wlp = unsafe: read(before_field).layers.get(ptr_uint<-winner) else:
-                let _ = 0
+            let wlp = unsafe: read(before_field).layers.get(ptr_uint<-winner)
             if wlp != null:
                 owner.release()
                 owner = string.String.from_str(unsafe: read(wlp).owner_resource.as_str())

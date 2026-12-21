@@ -148,7 +148,7 @@ public struct RecipeBinding:
     recipe: string.String
 ```
 
-The pinned Milk Tea `0.39.1` parser cannot express a generic field parameterised
+The pinned Milk Tea `0.41.0` parser cannot express a generic field parameterised
 by asset type. `boba_resource_ref(type_id = "...")` therefore annotates a
 text-typed ID field; the compiler emits descriptor metadata with
 `kind = "reference"` and `reference_type`, and the generated adapter exposes a
@@ -160,7 +160,7 @@ expected resource type. **Not a compile-time guarantee:** Milk Tea code cannot
 statically prevent assigning a wrong-typed ID to the generated `string.String`
 field; use the checked runtime APIs (`World.resolve_resource`,
 `World.get_resource_field_value`, `ResourceCatalog` lookup) to reject wrong
-types at runtime. Live `mtc inspect` remains blocked on 0.39.1; the legacy
+types at runtime. Live `mtc inspect` remains blocked on 0.41.0; the legacy
 `mtc parse` reader handles these attributes and reports the same blocked/legacy
 metadata status as other Boba declarations.
 
@@ -436,7 +436,7 @@ Field validation reuses existing codes: `BOBA_TYPE`, `BOBA_RANGE`,
   transaction-wide undo/redo); see `docs/transactions.md`. Preview operations
   remain non-writing. Migrations are M4.4; binary packing/importers/editor UI
   are deferred.
-- Live `mtc.inspect.v1` remains blocked on pinned `mtc 0.39.1`; resource
+- Live `mtc.inspect.v1` remains blocked on pinned `mtc 0.41.0`; resource
   declarations are discovered through the explicit legacy `mtc parse` mode
   and reported with the existing blocked/legacy metadata status.
 - Older binaries from before M4.2 may not understand additive draft `resources`

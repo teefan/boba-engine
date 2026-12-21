@@ -685,12 +685,16 @@ public function handle_property_inspect(
     result.set("provenance", layers)
     result.set("masked_assignments", masked)
     if winning_index >= 0:
-        let wp = record.layers.get(ptr_uint<-winning_index) else:
+        let wp = record.layers.get(ptr_uint<-winning_index)
+        if wp != null:
+            let winning = unsafe: read(wp)
+            result.set("winning_layer", composition.provenance_layer_to_json(winning))
+            result.set_string("source_document", winning.owner_document.as_str())
+            result.set_bool("writable", winning.writable)
+        else:
             result.set_null("winning_layer")
-        let winning = unsafe: read(wp)
-        result.set("winning_layer", composition.provenance_layer_to_json(winning))
-        result.set_string("source_document", winning.owner_document.as_str())
-        result.set_bool("writable", winning.writable)
+            result.set_string("source_document", "")
+            result.set_bool("writable", false)
     else:
         result.set_null("winning_layer")
         result.set_string("source_document", "")

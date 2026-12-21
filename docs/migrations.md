@@ -34,11 +34,11 @@ semantic order.
   multi-document migration journals remain M4 work.
 - Every project manifest declares `metadata_source`:
   `compiler-inspect` (live, fails hard if `mtc inspect` is unavailable),
-  `legacy-mtc-parse` (explicit 0.39.1 fixture discovery via `mtc parse`), or
+  `legacy-mtc-parse` (explicit legacy fixture discovery via `mtc parse`), or
   `legacy-descriptor` (explicit checked-in descriptor fixture). Generated
   outputs record metadata source, compiler identity, analysis/descriptor
   hashes and fingerprints so stale or incompatible output is rejected.
-- `package.lock` files are not committed: `mtc 0.39.1` embeds absolute
+- `package.lock` files are not committed: `mtc 0.41.0` embeds absolute
   checkout paths in lock records. Relative path dependencies live in
   `package.toml`; local lock generation remains possible but ignored.
 

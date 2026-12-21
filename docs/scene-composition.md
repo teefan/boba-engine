@@ -249,7 +249,7 @@ undo restores the exact original authored instance.
 - No resource management (M4.2), save-game migrations (M4.4), renderer, editor,
   AI service, MCP adapter, plugin framework, or fourth game.
 - Live `mtc.inspect.v1` compiler metadata remains blocked on pinned
-  `mtc 0.39.1`; explicit legacy metadata modes remain supported.
+  `mtc 0.41.0`; explicit legacy metadata modes remain supported.
 - Saving resolved flat output over authored v2 input is not supported because
   it destroys inheritance; the CLI always saves the authored representation.
 

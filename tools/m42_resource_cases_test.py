@@ -30,7 +30,7 @@ def toolchain_env():
     env["MT_LANG_COMMIT"] = values["MT_LANG_COMMIT"]
     env["MT_LANG_TARGET"] = values["MT_LANG_TARGET"]
     env["MTC_BIN"] = os.environ.get(
-        "MTC_BIN", str(pathlib.Path.home() / ".local/opt/mtc/0.39.1/bin/mtc")
+        "MTC_BIN", str(pathlib.Path.home() / ".local/opt/mtc/0.41.0/bin/mtc")
     )
     return env
 
@@ -173,7 +173,7 @@ def make_generic_project(prefix):
     (project / "content").mkdir(parents=True)
     descriptor = {
         "format": "boba.descriptor.v1",
-        "compiler": {"version": "0.39.1", "commit": "test", "target": "linux-x86_64", "inspection": "fallback-descriptor"},
+        "compiler": {"version": "0.41.0", "commit": "test", "target": "linux-x86_64", "inspection": "fallback-descriptor"},
         "generator": {"version": "1"},
         "components": [],
         "resources": [
@@ -807,7 +807,7 @@ def case_finding_occurrence_paths_and_closure():
     try:
         descriptor = {
             "format": "boba.descriptor.v1",
-            "compiler": {"version": "0.39.1", "commit": "test", "target": "linux-x86_64", "inspection": "fallback-descriptor"},
+            "compiler": {"version": "0.41.0", "commit": "test", "target": "linux-x86_64", "inspection": "fallback-descriptor"},
             "generator": {"version": "1"},
             "components": [
                 {"id": "test.recipe_holder", "name": "Recipe Holder", "fields": [
