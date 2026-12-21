@@ -62,6 +62,20 @@ source preservation, and verifies no `parse` invocation.  `toolchain.env` is
 never modified by this path; legacy example projects continue to use the
 released pin and `legacy-mtc-parse`.
 
+The candidate std also provides `std.json.strict`.  Validate the staged shared
+JSON backend (same fixture outputs, unchanged Boba suites, Valgrind and a
+shared-backed Workshop scenario) without touching `toolchain.env`:
+
+```sh
+cd ../BobaEngine
+BOBA_CANDIDATE_MTC="$PWD/../MTLang/tmp/mtc-inspect-candidate" \
+BOBA_CANDIDATE_COMMIT="$(git -C ../MTLang rev-parse HEAD)" \
+python3 tools/json_shared_migration_test.py
+```
+
+Evidence is written to `tmp/json_shared_migration_evidence.json`; see
+`docs/json.md`.
+
 ## Observed compiler surfaces
 
 - Pinned `mtc 0.41.0`: `mtc --help` lists commands including `check`, `build`,

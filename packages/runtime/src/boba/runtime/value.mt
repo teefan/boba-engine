@@ -174,7 +174,7 @@ extending FieldValue:
                 return fmt.to_string_int(int<-this.int_value)
             FieldKind.floating:
                 var text = string.String.create()
-                fmt.append_double(ref_of(text), this.float_value)
+                fmt.append_double_full(ref_of(text), this.float_value)
                 return text
             FieldKind.text:
                 return string.String.from_str(this.text_value.as_str())

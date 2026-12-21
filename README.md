@@ -121,6 +121,12 @@ matching std verified and binary identity recorded); see
 `python3 tools/compiler_inspect_test.py` with the candidate selected to
 exercise live inspection on Lantern, Orchard and Workshop.
 
+Strict JSON numeric fidelity, duplicate/key/UTF-8/depth rules, locale
+independence and the shared Milk Tea backend migration are documented in
+`docs/json.md`.  Run `python3 tools/json_shared_migration_test.py` with a
+candidate compiler whose std contains `std.json.strict` to replay the
+compatibility fixtures and shared-backed Boba suites.
+
 Generated descriptors, adapters, and manifests carry compiler, target,
 metadata source, analysis/descriptor hashes, schema/implementation/runner/
 dependency fingerprints, and generator version. Generated metadata is

@@ -1,0 +1,16 @@
+[package]
+name = "boba_json_shared_probe"
+version = "0.1.0"
+source_root = "src"
+
+[profile]
+default = "debug"
+
+[platform]
+default = "linux"
+
+[build]
+entry = "src/main.mt"
+
+[dependencies]
+"boba.runtime" = { path = "../../packages/runtime", version = "0.1.0" }
