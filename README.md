@@ -127,6 +127,12 @@ independence and the shared Milk Tea backend migration are documented in
 candidate compiler whose std contains `std.json.strict` to replay the
 compatibility fixtures and shared-backed Boba suites.
 
+Durable replacement/sync/lock primitives and the staged shared
+`std.fs.durable` migration are documented in `docs/durable-fs.md`.  Run
+`python3 tools/durable_shared_migration_test.py` with the candidate compiler
+to overlay the shared backend and execute Boba's full verification, including
+the M4.3 crash matrix, reader isolation, retries, sanitizers and memory checks.
+
 Generated descriptors, adapters, and manifests carry compiler, target,
 metadata source, analysis/descriptor hashes, schema/implementation/runner/
 dependency fingerprints, and generator version. Generated metadata is

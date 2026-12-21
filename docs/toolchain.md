@@ -76,6 +76,22 @@ python3 tools/json_shared_migration_test.py
 Evidence is written to `tmp/json_shared_migration_evidence.json`; see
 `docs/json.md`.
 
+The same candidate std provides `std.fs.durable` for durable atomic writes,
+directory sync/creation and advisory locks.  Validate the staged shared
+backend by overlaying `packages/dev/candidate/boba/dev/io_util.mt` and running
+Boba's complete verification (including crash matrix, reader isolation,
+retries, sanitizer and Valgrind memory checks) without modifying
+`toolchain.env`:
+
+```sh
+BOBA_CANDIDATE_MTC="$PWD/../MTLang/tmp/mtc-inspect-candidate" \
+BOBA_CANDIDATE_COMMIT="$(git -C ../MTLang rev-parse HEAD)" \
+python3 tools/durable_shared_migration_test.py
+```
+
+Evidence is written to `tmp/durable_shared_migration_evidence.json`; see
+`docs/durable-fs.md`.
+
 ## Observed compiler surfaces
 
 - Pinned `mtc 0.41.0`: `mtc --help` lists commands including `check`, `build`,
