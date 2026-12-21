@@ -133,6 +133,13 @@ Durable replacement/sync/lock primitives and the staged shared
 to overlay the shared backend and execute Boba's full verification, including
 the M4.3 crash matrix, reader isolation, retries, sanitizers and memory checks.
 
+Typed JSON serialization (`std.json.codec`) for Boba's `ResolvedResource`
+transfer record is staged in `packages/runtime/candidate/boba/runtime/typed_transfer.mt`
+and validated with `tools/typed_json_transfer_test.mt`; run
+`python3 tools/typed_json_migration_test.py` with the candidate compiler.  See
+`docs/typed-json.md` for the codec shape, ownership cleanup, error paths and
+local evidence.
+
 Generated descriptors, adapters, and manifests carry compiler, target,
 metadata source, analysis/descriptor hashes, schema/implementation/runner/
 dependency fingerprints, and generator version. Generated metadata is

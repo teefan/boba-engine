@@ -92,6 +92,20 @@ python3 tools/durable_shared_migration_test.py
 Evidence is written to `tmp/durable_shared_migration_evidence.json`; see
 `docs/durable-fs.md`.
 
+The same candidate std provides `std.json.codec` for typed JSON encode/decode.
+Validate the staged `ResolvedResource` transfer codec by overlaying
+`packages/runtime/candidate/boba/runtime/typed_transfer.mt` into an isolated
+workspace and running the typed transfer test normally and under sanitizers:
+
+```sh
+BOBA_CANDIDATE_MTC="$PWD/../MTLang/tmp/mtc-inspect-candidate" \
+BOBA_CANDIDATE_COMMIT="$(git -C ../MTLang rev-parse HEAD)" \
+python3 tools/typed_json_migration_test.py
+```
+
+Evidence is written to `tmp/typed_json_migration_evidence.json`; see
+`docs/typed-json.md`.
+
 ## Observed compiler surfaces
 
 - Pinned `mtc 0.41.0`: `mtc --help` lists commands including `check`, `build`,
